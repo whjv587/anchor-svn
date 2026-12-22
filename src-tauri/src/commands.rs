@@ -7,7 +7,7 @@ use tauri::{AppHandle, State};
 use crate::diff_engine::{count_diff_stats, parse_unified_diff};
 use crate::error::SvnError;
 use crate::state::AppState;
-use crate::svn::discovery::{discover_svn_binary, probe_svn_version};
+use crate::svn::discovery::{discover_svn_binary, list_detected_svn_binaries, probe_svn_version};
 use crate::svn::models::{
     AppConfig, AppSettings, AuthOptions, BlameLine, CheckoutOptions, CleanupOptions,
     CommandOutputResult, DiffResult, ImageDiffData, LogEntry, MergeOptions, PropertyItem,
@@ -55,8 +55,19 @@ pub fn get_svn_version(
             .svn_binary_path
             .clone()
     });
-    let bin = discover_svn_binary(configured.as_deref())?;
-    probe_svn_version(&bin)
+    let (bin, source) = discover_svn_binary(configured.as_deref())?;
+    probe_svn_version(&bin, source)
+}
+
+#[tauri::command]
+pub fn probe_svn_binary(custom_path: Option<String>) -> Result<SvnVersionInfo, SvnError> {
+    let (bin, source) = discover_svn_binary(custom_path.as_deref())?;
+    probe_svn_version(&bin, source)
+}
+
+#[tauri::command]
+pub fn list_detected_svn_binaries_cmd() -> Vec<SvnVersionInfo> {
+    list_detected_svn_binaries()
 }
 
 #[tauri::command]

@@ -146,14 +146,28 @@ export function CheckoutModal({
               <label className="form-label">{dict.modals.checkout.compatLabel}</label>
               <select
                 className="select"
-                value={pristinesOnDemand ? "1.15" : compatVersion}
+                value={pristinesOnDemand ? (svnVersion?.supportedCompatibleVersions?.[0] || "1.15") : compatVersion}
                 disabled={pristinesOnDemand || (svnVersion ? !svnVersion.supportsCompatibleVersion : false)}
                 onChange={(e) => setCompatVersion(e.target.value)}
               >
                 <option value="">{dict.modals.checkout.compatDefault}</option>
-                <option value="1.15">{dict.modals.checkout.compat115}</option>
-                <option value="1.14">{dict.modals.checkout.compat114}</option>
-                <option value="1.8">{dict.modals.checkout.compat18}</option>
+                {Array.from(new Set([...(svnVersion?.supportedCompatibleVersions ?? []), "1.15", "1.14", "1.8"]))
+                  .sort((a, b) => {
+                    const [am, an] = a.split(".").map(Number);
+                    const [bm, bn] = b.split(".").map(Number);
+                    return bm !== am ? bm - am : bn - an;
+                  })
+                  .map((v) => (
+                    <option key={v} value={v}>
+                      {v === "1.15"
+                        ? dict.modals.checkout.compat115
+                        : v === "1.14"
+                        ? dict.modals.checkout.compat114
+                        : v === "1.8"
+                        ? dict.modals.checkout.compat18
+                        : `${v} (auto-detected)`}
+                    </option>
+                  ))}
               </select>
             </div>
           </div>

@@ -29,7 +29,18 @@ pub struct SvnClient {
 
 impl SvnClient {
     pub fn new(runner: SvnRunner) -> Result<Self, SvnError> {
-        let version_info = probe_svn_version(&runner.binary_path)?;
+        let source = if crate::svn::discovery::bundled_svn_path().as_deref()
+            == Some(runner.binary_path.as_path())
+        {
+            "bundled"
+        } else {
+            "system"
+        };
+        Self::with_source(runner, source)
+    }
+
+    pub fn with_source(runner: SvnRunner, source: &str) -> Result<Self, SvnError> {
+        let version_info = probe_svn_version(&runner.binary_path, source)?;
         Ok(Self {
             runner,
             version_info,

@@ -155,13 +155,25 @@ export function Sidebar({
       <button
         className="sidebar-footer"
         onClick={onOpenSettings}
-        title={svnVersion ? `${svnVersion.binaryPath}\nSVN ${svnVersion.version}` : dict.sidebar.svnMissing}
+        title={
+          svnVersion
+            ? `${svnVersion.binaryPath}\nSVN ${svnVersion.version} (${svnVersion.source})`
+            : dict.sidebar.svnMissing
+        }
         style={{ width: "100%", textAlign: "left" }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
           <span className={`status-dot ${svnVersion ? (svnVersion.supports115 ? "ok" : "warn") : "err"}`} />
           <span className="mono" style={{ fontSize: 11.2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {svnVersion ? `${dict.sidebar.svnReady} ${svnVersion.version}` : dict.sidebar.svnMissing}
+            {svnVersion
+              ? `${dict.sidebar.svnReady} ${svnVersion.version} · ${
+                  svnVersion.source === "bundled"
+                    ? dict.modals.settings.sourceBundled
+                    : svnVersion.source === "custom"
+                    ? dict.modals.settings.sourceCustom
+                    : dict.modals.settings.sourceSystem
+                }`
+              : dict.sidebar.svnMissing}
           </span>
         </div>
         {svnVersion?.supports115 && (

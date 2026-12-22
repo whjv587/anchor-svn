@@ -11,6 +11,7 @@ use tokio::process::Command;
 use tokio::sync::oneshot;
 
 use crate::error::SvnError;
+use crate::svn::discovery::bundled_ssl_cert_path;
 use crate::svn::models::{ActivityEvent, AuthOptions};
 
 #[cfg(target_os = "windows")]
@@ -157,6 +158,12 @@ impl SvnRunner {
         {
             cmd.env("LC_ALL", "en_US.UTF-8");
             cmd.env("LANG", "en_US.UTF-8");
+        }
+
+        if std::env::var_os("SSL_CERT_FILE").is_none() {
+            if let Some(cert_path) = bundled_ssl_cert_path(&self.binary_path) {
+                cmd.env("SSL_CERT_FILE", cert_path);
+            }
         }
 
         #[cfg(target_os = "windows")]

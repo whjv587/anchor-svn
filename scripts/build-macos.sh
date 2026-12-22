@@ -32,6 +32,12 @@ if [[ ! -d "$APP_PATH" ]]; then
   exit 1
 fi
 
+echo "==> Bundling self-contained Subversion runtime into AnchorSVN.app..."
+python3 "$PROJECT_DIR/scripts/bundle-svn-macos.py" --app "$APP_PATH"
+
+echo "==> Ad-hoc signing AnchorSVN.app..."
+codesign --force --deep --sign - "$APP_PATH"
+
 echo "==> Creating DMG installer at $DMG_PATH..."
 mkdir -p "$DMG_DIR"
 STAGING="$(mktemp -d)"

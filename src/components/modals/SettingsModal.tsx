@@ -1,8 +1,9 @@
-import { useState } from "react";
-import { CheckCircle2, AlertCircle, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { AlertCircle, CheckCircle2, FolderOpen, RotateCcw, X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import type { AppSettings, SvnVersionInfo } from "../../types/svn";
-import { api } from "../../lib/tauri";
+import { api, formatErrorMessage } from "../../lib/tauri";
 
 interface SettingsModalProps {
   dict: I18nDict;
@@ -14,23 +15,89 @@ interface SettingsModalProps {
 
 export function SettingsModal({ dict, settings, svnVersion, onSave, onClose }: SettingsModalProps) {
   const [draft, setDraft] = useState<AppSettings>({ ...settings });
+  const [engineMode, setEngineMode] = useState<"bundled" | "custom">(
+    settings.svnBinaryPath && settings.svnBinaryPath.trim() ? "custom" : "bundled"
+  );
   const [probed, setProbed] = useState<SvnVersionInfo | null>(svnVersion);
   const [probeError, setProbeError] = useState<string | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [detected, setDetected] = useState<SvnVersionInfo[]>([]);
 
-  const probe = async () => {
+  const probe = async (mode: "bundled" | "custom", pathValue: string | null) => {
     setProbeError(null);
+    const trimmed = pathValue?.trim() || "";
+    if (mode === "custom" && !trimmed) {
+      setProbed(null);
+      setProbeError(dict.modals.settings.invalidCustomPath);
+      return;
+    }
+    setProbing(true);
     try {
-      const info = await api.getSvnVersion(draft.svnBinaryPath?.trim() || null);
+      const info = await api.probeSvnBinary(mode === "custom" ? trimmed : null);
       setProbed(info);
     } catch (err) {
       setProbed(null);
-      setProbeError(err instanceof Error ? err.message : JSON.stringify(err));
+      setProbeError(formatErrorMessage(err) || dict.modals.settings.invalidCustomPath);
+    } finally {
+      setProbing(false);
     }
   };
 
+  useEffect(() => {
+    void api.listDetectedSvnBinaries().then(setDetected).catch(() => {});
+  }, []);
+
+  const switchMode = (nextMode: "bundled" | "custom") => {
+    setEngineMode(nextMode);
+    if (nextMode === "bundled") {
+      setDraft((prev) => ({ ...prev, svnBinaryPath: null }));
+      void probe("bundled", null);
+    } else {
+      const initialPath = draft.svnBinaryPath || "";
+      if (initialPath.trim()) {
+        void probe("custom", initialPath);
+      } else {
+        setProbed(null);
+        setProbeError(null);
+      }
+    }
+  };
+
+  const pickBinaryFile = async () => {
+    const selected = await open({ directory: false, multiple: false });
+    if (typeof selected === "string" && selected.trim()) {
+      setEngineMode("custom");
+      setDraft((prev) => ({ ...prev, svnBinaryPath: selected }));
+      await probe("custom", selected);
+    }
+  };
+
+  const sourceLabel = (src: SvnVersionInfo["source"]) => {
+    if (src === "bundled") return dict.modals.settings.sourceBundled;
+    if (src === "custom") return dict.modals.settings.sourceCustom;
+    return dict.modals.settings.sourceSystem;
+  };
+
+  const compatChoices = Array.from(
+    new Set([
+      ...(probed?.supportedCompatibleVersions ?? []),
+      "1.15",
+      "1.14",
+      "1.8",
+    ])
+  ).sort((a, b) => {
+    const [am, an] = a.split(".").map(Number);
+    const [bm, bn] = b.split(".").map(Number);
+    return bm !== am ? bm - am : bn - an;
+  });
+
+  const canSave =
+    engineMode === "bundled" ||
+    (Boolean(draft.svnBinaryPath?.trim()) && Boolean(probed) && !probeError && !probing);
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-dialog wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>{dict.modals.settings.title}</h2>
           <button className="mini-icon-btn" onClick={onClose}><X size={16} /></button>
@@ -64,36 +131,111 @@ export function SettingsModal({ dict, settings, svnVersion, onSave, onClose }: S
           </div>
 
           <div className="form-field">
-            <label className="form-label">{dict.modals.settings.svnPath}</label>
-            <div className="form-row">
-              <input
-                className="input mono"
-                style={{ flex: 1 }}
-                placeholder="/opt/homebrew/bin/svn"
-                value={draft.svnBinaryPath ?? ""}
-                onChange={(e) => setDraft({ ...draft, svnBinaryPath: e.target.value || null })}
-              />
-              <button className="btn" onClick={() => void probe()}>
-                {dict.common.refresh}
+            <label className="form-label">{dict.modals.settings.svnEngineTitle}</label>
+            <div className="segmented" style={{ alignSelf: "flex-start" }}>
+              <button
+                className={`seg-btn ${engineMode === "bundled" ? "active" : ""}`}
+                onClick={() => switchMode("bundled")}
+              >
+                {dict.modals.settings.modeBundled}
+              </button>
+              <button
+                className={`seg-btn ${engineMode === "custom" ? "active" : ""}`}
+                onClick={() => switchMode("custom")}
+              >
+                {dict.modals.settings.modeCustom}
               </button>
             </div>
-            <span className="form-hint">{dict.modals.settings.svnPathHint}</span>
           </div>
+
+          {engineMode === "custom" && (
+            <div className="form-field">
+              <label className="form-label">{dict.modals.settings.svnPath}</label>
+              <div className="form-row">
+                <input
+                  className="input mono"
+                  style={{ flex: 1 }}
+                  placeholder="/opt/homebrew/bin/svn"
+                  value={draft.svnBinaryPath ?? ""}
+                  onChange={(e) => {
+                    const val = e.target.value || null;
+                    setDraft({ ...draft, svnBinaryPath: val });
+                    setProbeError(null);
+                  }}
+                />
+                <button className="btn" onClick={() => void pickBinaryFile()}>
+                  <FolderOpen size={13} />
+                  {dict.modals.settings.pickBinary}
+                </button>
+                <button
+                  className="btn"
+                  disabled={probing}
+                  onClick={() => void probe("custom", draft.svnBinaryPath ?? null)}
+                >
+                  {dict.modals.settings.testProbe}
+                </button>
+                <button
+                  className="btn ghost"
+                  onClick={() => switchMode("bundled")}
+                  title={dict.modals.settings.resetBundled}
+                >
+                  <RotateCcw size={13} />
+                </button>
+              </div>
+              <span className="form-hint">{dict.modals.settings.svnPathHint}</span>
+
+              {detected.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: 4 }}>
+                  <span className="form-hint">{dict.modals.settings.detectedList}</span>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {detected.map((item) => (
+                      <button
+                        key={item.binaryPath}
+                        className={`chip ${draft.svnBinaryPath === item.binaryPath ? "active" : ""}`}
+                        onClick={() => {
+                          if (item.source === "bundled") {
+                            switchMode("bundled");
+                          } else {
+                            setDraft((prev) => ({ ...prev, svnBinaryPath: item.binaryPath }));
+                            void probe("custom", item.binaryPath);
+                          }
+                        }}
+                        title={item.binaryPath}
+                      >
+                        <span className="mono">SVN {item.version}</span>
+                        <span style={{ opacity: 0.72 }}>· {sourceLabel(item.source)}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="svn115-box">
             <div className="svn115-box-title">{dict.modals.settings.diagnostics}</div>
-            {probed ? (
-              <div style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 4 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--status-added)" }}>
-                  <CheckCircle2 size={14} />
-                  <strong className="mono">SVN {probed.version}</strong>
+            {probing ? (
+              <div className="form-hint">{dict.common.loading}</div>
+            ) : probed ? (
+              <div style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                  <CheckCircle2 size={14} color="var(--status-added)" />
+                  <strong className="mono" style={{ color: "var(--status-added)" }}>
+                    SVN {probed.version}
+                  </strong>
+                  <span className="st-badge st-incoming">{sourceLabel(probed.source)}</span>
+                  {probed.svnadminPath && (
+                    <span className="st-badge st-added">{dict.modals.settings.svnadminLabel}: OK</span>
+                  )}
                 </div>
-                <div className="mono" style={{ color: "var(--text-secondary)", fontSize: 11.3 }}>
+
+                <div className="mono" style={{ color: "var(--text-secondary)", fontSize: 11.3, wordBreak: "break-all" }}>
                   {probed.binaryPath}
                 </div>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 3 }}>
+
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                   <span className={`st-badge ${probed.supports115 ? "st-added" : "st-modified"}`}>
-                    1.15: {probed.supports115 ? "OK" : "NO"}
+                    1.15+: {probed.supports115 ? "OK" : "NO"}
                   </span>
                   <span className={`st-badge ${probed.supportsStorePristine ? "st-added" : "st-unversioned"}`}>
                     --store-pristine
@@ -102,11 +244,25 @@ export function SettingsModal({ dict, settings, svnVersion, onSave, onClose }: S
                     --compatible-version
                   </span>
                 </div>
+
+                {probed.supportedWcFormats.length > 0 && (
+                  <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                    <strong>{dict.modals.settings.wcFormatsLabel}:</strong>{" "}
+                    <span className="mono">{probed.supportedWcFormats.join(" · ")}</span>
+                  </div>
+                )}
+
+                {probed.raModules.length > 0 && (
+                  <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                    <strong>{dict.modals.settings.raModulesLabel}:</strong>{" "}
+                    <span className="mono">{probed.raModules.join(" · ")}</span>
+                  </div>
+                )}
               </div>
             ) : (
               <div style={{ display: "flex", alignItems: "center", gap: 6, color: "var(--status-deleted)", fontSize: 12 }}>
                 <AlertCircle size={14} />
-                <span>{probeError || dict.sidebar.svnMissing}</span>
+                <span>{probeError || dict.modals.settings.invalidCustomPath}</span>
               </div>
             )}
           </div>
@@ -128,9 +284,17 @@ export function SettingsModal({ dict, settings, svnVersion, onSave, onClose }: S
               onChange={(e) => setDraft({ ...draft, defaultCompatibleVersion: e.target.value || null })}
             >
               <option value="">{dict.modals.checkout.compatDefault}</option>
-              <option value="1.15">{dict.modals.checkout.compat115}</option>
-              <option value="1.14">{dict.modals.checkout.compat114}</option>
-              <option value="1.8">{dict.modals.checkout.compat18}</option>
+              {compatChoices.map((v) => (
+                <option key={v} value={v}>
+                  {v === "1.15"
+                    ? dict.modals.checkout.compat115
+                    : v === "1.14"
+                    ? dict.modals.checkout.compat114
+                    : v === "1.8"
+                    ? dict.modals.checkout.compat18
+                    : `${v} (auto-detected)`}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -149,8 +313,13 @@ export function SettingsModal({ dict, settings, svnVersion, onSave, onClose }: S
           <button className="btn" onClick={onClose}>{dict.common.cancel}</button>
           <button
             className="btn primary"
+            disabled={!canSave}
             onClick={async () => {
-              await onSave(draft);
+              const payload: AppSettings = {
+                ...draft,
+                svnBinaryPath: engineMode === "custom" ? draft.svnBinaryPath?.trim() || null : null,
+              };
+              await onSave(payload);
               onClose();
             }}
           >

@@ -35,8 +35,8 @@ impl AppState {
             .svn_binary_path
             .clone();
 
-        let bin = discover_svn_binary(custom_path.as_deref())?;
+        let (bin, source) = discover_svn_binary(custom_path.as_deref())?;
         let runner = SvnRunner::new(bin, Some(app.clone()), Arc::clone(&self.active_tasks));
-        SvnClient::new(runner)
+        SvnClient::with_source(runner, source)
     }
 }

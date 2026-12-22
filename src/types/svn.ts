@@ -1,5 +1,6 @@
 export interface SvnVersionInfo {
   binaryPath: string;
+  source: "bundled" | "custom" | "system";
   version: string;
   major: number;
   minor: number;
@@ -7,6 +8,9 @@ export interface SvnVersionInfo {
   supports115: boolean;
   supportsStorePristine: boolean;
   supportsCompatibleVersion: boolean;
+  supportedWcFormats: string[];
+  supportedCompatibleVersions: string[];
+  raModules: string[];
   svnadminPath?: string | null;
 }
 

@@ -93,6 +93,8 @@ pub fn run() {
             commands::get_config,
             commands::update_settings,
             commands::get_svn_version,
+            commands::probe_svn_binary,
+            commands::list_detected_svn_binaries_cmd,
             commands::upsert_working_copy,
             commands::remove_working_copy,
             commands::upsert_repository,

@@ -9,9 +9,9 @@ use anchor_svn_lib::svn::runner::SvnRunner;
 use tempfile::TempDir;
 
 fn make_client() -> SvnClient {
-    let bin = discover_svn_binary(None).expect("svn 1.15 should be installed");
+    let (bin, source) = discover_svn_binary(None).expect("svn 1.15 should be installed");
     let runner = SvnRunner::new(bin, None, Arc::new(Mutex::new(HashMap::new())));
-    SvnClient::new(runner).expect("probe svn version")
+    SvnClient::with_source(runner, source).expect("probe svn version")
 }
 
 #[tokio::test]

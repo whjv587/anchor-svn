@@ -29,6 +29,10 @@ export const api = {
   updateSettings: (settings: AppSettings) => invoke<AppConfig>("update_settings", { settings }),
   getSvnVersion: (customPath?: string | null) =>
     invoke<SvnVersionInfo>("get_svn_version", { customPath: customPath ?? null }),
+  probeSvnBinary: (customPath?: string | null) =>
+    invoke<SvnVersionInfo>("probe_svn_binary", { customPath: customPath ?? null }),
+  listDetectedSvnBinaries: () =>
+    invoke<SvnVersionInfo[]>("list_detected_svn_binaries_cmd"),
 
   upsertWorkingCopy: (bookmark: WorkingCopyBookmark) =>
     invoke<AppConfig>("upsert_working_copy", { bookmark }),

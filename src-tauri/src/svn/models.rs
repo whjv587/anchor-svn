@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct SvnVersionInfo {
     pub binary_path: String,
+    pub source: String, // "bundled" | "custom" | "system"
     pub version: String,
     pub major: u32,
     pub minor: u32,
@@ -11,6 +12,9 @@ pub struct SvnVersionInfo {
     pub supports_1_15: bool,
     pub supports_store_pristine: bool,
     pub supports_compatible_version: bool,
+    pub supported_wc_formats: Vec<String>,
+    pub supported_compatible_versions: Vec<String>,
+    pub ra_modules: Vec<String>,
     pub svnadmin_path: Option<String>,
 }
 
