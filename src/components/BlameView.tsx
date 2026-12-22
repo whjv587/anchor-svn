@@ -1,0 +1,154 @@
+import { useEffect, useMemo, useState } from "react";
+import { FileCode2, Search } from "lucide-react";
+import type { I18nDict } from "../i18n/zh";
+import type { BlameLine } from "../types/svn";
+import { formatCompactDate, joinPath } from "../lib/format";
+import { api } from "../lib/tauri";
+
+interface BlameViewProps {
+  dict: I18nDict;
+  wcPath: string | null;
+  initialTarget: string;
+  onJumpToRev: (rev: number) => void;
+  onError: (err: unknown) => void;
+}
+
+export function BlameView({
+  dict,
+  wcPath,
+  initialTarget,
+  onJumpToRev,
+  onError,
+}: BlameViewProps) {
+  const [target, setTarget] = useState(initialTarget);
+  const [lines, setLines] = useState<BlameLine[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [useMergeHistory, setUseMergeHistory] = useState(false);
+
+  const load = async (pathOrUrl: string, merge = useMergeHistory) => {
+    const trimmed = pathOrUrl.trim();
+    if (!trimmed) return;
+    const resolved =
+      wcPath && !trimmed.includes("://") && !trimmed.startsWith("/")
+        ? joinPath(wcPath, trimmed)
+        : trimmed;
+    setLoading(true);
+    try {
+      const data = await api.blame(resolved, null, merge);
+      setLines(data);
+    } catch (err) {
+      setLines([]);
+      onError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (initialTarget) {
+      setTarget(initialTarget);
+      void load(initialTarget, useMergeHistory);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialTarget]);
+
+  const revBounds = useMemo(() => {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const l of lines) {
+      if (l.revision != null) {
+        if (l.revision < min) min = l.revision;
+        if (l.revision > max) max = l.revision;
+      }
+    }
+    return { min: Number.isFinite(min) ? min : 0, max: Number.isFinite(max) ? max : 0 };
+  }, [lines]);
+
+  const revBg = (rev?: number | null) => {
+    if (rev == null || revBounds.max <= revBounds.min) return "transparent";
+    const ratio = (rev - revBounds.min) / (revBounds.max - revBounds.min);
+    const alpha = 0.04 + ratio * 0.14;
+    return `rgba(37, 99, 235, ${alpha.toFixed(3)})`;
+  };
+
+  return (
+    <div className="view-body">
+      <div className="subbar">
+        <div className="subbar-group" style={{ flex: 1 }}>
+          <div className="search-box" style={{ flex: 1, maxWidth: 460 }}>
+            <Search size={13} />
+            <input
+              className="input sm mono"
+              style={{ width: "100%" }}
+              placeholder={dict.blame.pickFile}
+              value={target}
+              onChange={(e) => setTarget(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void load(target);
+              }}
+            />
+          </div>
+          <label className="checkbox-row" style={{ fontSize: 11.8, color: "var(--text-secondary)" }}>
+            <input
+              type="checkbox"
+              checked={useMergeHistory}
+              onChange={(e) => {
+                setUseMergeHistory(e.target.checked);
+                if (target.trim()) void load(target, e.target.checked);
+              }}
+            />
+            -g
+          </label>
+          <button className="btn sm primary" onClick={() => void load(target)} disabled={loading || !target.trim()}>
+            {dict.blame.loadBtn}
+          </button>
+        </div>
+      </div>
+
+      <div className="list-scroll" style={{ background: "var(--bg-code)" }}>
+        {loading ? (
+          <div className="empty-state">{dict.common.loading}</div>
+        ) : lines.length === 0 ? (
+          <div className="empty-state">
+            <FileCode2 size={24} />
+            <span>{dict.blame.noData}</span>
+          </div>
+        ) : (
+          <table className="blame-table">
+            <thead>
+              <tr style={{ background: "var(--bg-surface-alt)", borderBottom: "1px solid var(--border-subtle)" }}>
+                <th className="blame-rev" style={{ cursor: "default", padding: "5px 8px", fontSize: 11 }}>{dict.blame.colRev}</th>
+                <th className="blame-author" style={{ padding: "5px 8px", fontSize: 11, textAlign: "left" }}>{dict.blame.colAuthor}</th>
+                <th className="blame-date" style={{ padding: "5px 8px", fontSize: 11, textAlign: "left" }}>{dict.blame.colDate}</th>
+                <th className="blame-ln" style={{ padding: "5px 8px", fontSize: 11 }}>{dict.blame.colLine}</th>
+                <th style={{ padding: "5px 10px", fontSize: 11, textAlign: "left" }}>{dict.blame.colCode}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((line) => (
+                <tr key={line.lineNumber}>
+                  <td
+                    className="blame-rev"
+                    style={{ background: revBg(line.revision) }}
+                    onClick={() => line.revision != null && onJumpToRev(line.revision)}
+                    title={line.revision != null ? `r${line.revision}` : ""}
+                  >
+                    {line.revision != null ? `r${line.revision}` : "—"}
+                  </td>
+                  <td className="blame-author" style={{ background: revBg(line.revision) }} title={line.author || ""}>
+                    {line.author || "—"}
+                  </td>
+                  <td className="blame-date" style={{ background: revBg(line.revision) }}>
+                    {formatCompactDate(line.date)}
+                  </td>
+                  <td className="blame-ln">{line.lineNumber}</td>
+                  <td className="blame-code">{line.content}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}

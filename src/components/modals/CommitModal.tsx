@@ -1,0 +1,180 @@
+import { useMemo, useState } from "react";
+import { X } from "lucide-react";
+import type { I18nDict } from "../../i18n/zh";
+import type { StatusEntry } from "../../types/svn";
+import { fmt } from "../../i18n";
+import { isCommitableStatus, statusCssClass } from "../../lib/format";
+
+interface CommitModalProps {
+  dict: I18nDict;
+  entries: StatusEntry[];
+  preselected: Set<string>;
+  recentMessages: string[];
+  onSubmit: (paths: string[], message: string, keepLocks: boolean) => Promise<void>;
+  onClose: () => void;
+}
+
+export function CommitModal({
+  dict,
+  entries,
+  preselected,
+  recentMessages,
+  onSubmit,
+  onClose,
+}: CommitModalProps) {
+  const commitable = useMemo(
+    () => entries.filter((e) => isCommitableStatus(e.itemStatus, e.propsStatus)),
+    [entries]
+  );
+
+  const [selected, setSelected] = useState<Set<string>>(() => {
+    const initial = new Set<string>();
+    for (const e of commitable) {
+      if (preselected.size === 0 || preselected.has(e.relPath)) {
+        initial.add(e.relPath);
+      }
+    }
+    return initial;
+  });
+  const [message, setMessage] = useState("");
+  const [keepLocks, setKeepLocks] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  const toggle = (path: string) => {
+    const next = new Set(selected);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    setSelected(next);
+  };
+
+  const handleSubmit = async () => {
+    if (selected.size === 0 || !message.trim()) return;
+    setSubmitting(true);
+    try {
+      await onSubmit(Array.from(selected), message.trim(), keepLocks);
+      onClose();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-dialog wide" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2>{dict.modals.commit.title}</h2>
+          <button className="mini-icon-btn" onClick={onClose}><X size={16} /></button>
+        </div>
+
+        <div className="modal-body">
+          <div className="form-field">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <label className="form-label">{dict.common.message}</label>
+              {recentMessages.length > 0 && (
+                <select
+                  className="select sm"
+                  style={{ maxWidth: 260 }}
+                  defaultValue=""
+                  onChange={(e) => {
+                    if (e.target.value) setMessage(e.target.value);
+                  }}
+                >
+                  <option value="" disabled>{dict.modals.commit.recentMessages}</option>
+                  {recentMessages.map((m, i) => (
+                    <option key={i} value={m}>
+                      {m.split("\n")[0].slice(0, 56)}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+            <textarea
+              className="textarea"
+              rows={4}
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder={dict.modals.commit.msgRequired}
+              autoFocus
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  void handleSubmit();
+                }
+              }}
+            />
+          </div>
+
+          <div className="form-field">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <label className="form-label">
+                {fmt(dict.modals.commit.selectedFiles, { selected: selected.size, total: commitable.length })}
+              </label>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  className="btn sm ghost"
+                  onClick={() => setSelected(new Set(commitable.map((e) => e.relPath)))}
+                >
+                  {dict.common.all}
+                </button>
+                <button className="btn sm ghost" onClick={() => setSelected(new Set())}>
+                  {dict.common.clear}
+                </button>
+              </div>
+            </div>
+
+            <div
+              style={{
+                border: "1px solid var(--border-subtle)",
+                borderRadius: "var(--radius-md)",
+                maxHeight: 280,
+                overflowY: "auto",
+              }}
+            >
+              {commitable.length === 0 ? (
+                <div className="empty-state" style={{ padding: 20 }}>{dict.modals.commit.noFiles}</div>
+              ) : (
+                <table className="data-table">
+                  <tbody>
+                    {commitable.map((e) => (
+                      <tr key={e.relPath} className="row-item" onClick={() => toggle(e.relPath)}>
+                        <td style={{ width: 30 }} onClick={(ev) => ev.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={selected.has(e.relPath)}
+                            onChange={() => toggle(e.relPath)}
+                          />
+                        </td>
+                        <td style={{ width: 64 }}>
+                          <span className={`st-badge ${statusCssClass(e.itemStatus)}`}>
+                            {(dict.status.labels as Record<string, string>)[e.itemStatus] || e.itemStatus}
+                          </span>
+                        </td>
+                        <td className="mono" style={{ fontSize: 12 }}>{e.relPath}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+
+          <label className="checkbox-row">
+            <input type="checkbox" checked={keepLocks} onChange={(e) => setKeepLocks(e.target.checked)} />
+            {dict.modals.commit.keepLocks}
+          </label>
+        </div>
+
+        <div className="modal-footer">
+          <button className="btn" onClick={onClose}>{dict.common.cancel}</button>
+          <button
+            className="btn primary"
+            disabled={submitting || selected.size === 0 || !message.trim()}
+            onClick={() => void handleSubmit()}
+          >
+            {submitting ? dict.common.loading : fmt(dict.modals.commit.submit, { count: selected.size })}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

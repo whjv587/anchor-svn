@@ -1,0 +1,271 @@
+export interface SvnVersionInfo {
+  binaryPath: string;
+  version: string;
+  major: number;
+  minor: number;
+  patch: number;
+  supports115: boolean;
+  supportsStorePristine: boolean;
+  supportsCompatibleVersion: boolean;
+  svnadminPath?: string | null;
+}
+
+export interface AuthOptions {
+  username?: string | null;
+  password?: string | null;
+  trustServerCertFailures?: string | null;
+  noAuthCache?: boolean;
+}
+
+export interface WcInfo {
+  path: string;
+  url: string;
+  relativeUrl: string;
+  repoRoot: string;
+  repoUuid: string;
+  revision: number;
+  nodeKind: string;
+  lastChangedAuthor: string;
+  lastChangedRev: number;
+  lastChangedDate: string;
+  wcRoot: string;
+  schedule: string;
+  depth: string;
+  wcFormat?: number | null;
+  wcCompatibleVersion?: string | null;
+  storePristine?: boolean | null;
+}
+
+export interface WcDiskStats {
+  wcBytes: number;
+  svnDirBytes: number;
+  pristineBytes: number;
+  pristineFileCount: number;
+}
+
+export interface StatusEntry {
+  path: string;
+  relPath: string;
+  name: string;
+  itemStatus: string;
+  propsStatus: string;
+  revision?: number | null;
+  commitRev?: number | null;
+  commitAuthor?: string | null;
+  commitDate?: string | null;
+  repoItemStatus?: string | null;
+  repoPropsStatus?: string | null;
+  repoRev?: number | null;
+  repoAuthor?: string | null;
+  lockOwner?: string | null;
+  lockComment?: string | null;
+  repoLockOwner?: string | null;
+  treeConflicted: boolean;
+  switched: boolean;
+  copied: boolean;
+  changelist?: string | null;
+  isDir: boolean;
+}
+
+export interface LogPath {
+  action: string;
+  kind: string;
+  path: string;
+  copyfromPath?: string | null;
+  copyfromRev?: number | null;
+}
+
+export interface LogEntry {
+  revision: number;
+  author: string;
+  date: string;
+  message: string;
+  paths: LogPath[];
+  mergedRevisions: LogEntry[];
+}
+
+export interface RepoEntry {
+  kind: string;
+  name: string;
+  path: string;
+  fullUrl: string;
+  size?: number | null;
+  commitRev: number;
+  commitAuthor: string;
+  commitDate: string;
+  lockOwner?: string | null;
+  lockComment?: string | null;
+}
+
+export interface BlameLine {
+  lineNumber: number;
+  revision?: number | null;
+  author?: string | null;
+  date?: string | null;
+  content: string;
+}
+
+export interface PropertyItem {
+  target: string;
+  name: string;
+  value: string;
+}
+
+export interface InlineSegment {
+  text: string;
+  emphasized: boolean;
+}
+
+export interface DiffLine {
+  kind: "context" | "add" | "delete" | "meta";
+  oldLineNo?: number | null;
+  newLineNo?: number | null;
+  content: string;
+  segments: InlineSegment[];
+}
+
+export interface DiffHunk {
+  header: string;
+  oldStart: number;
+  oldCount: number;
+  newStart: number;
+  newCount: number;
+  lines: DiffLine[];
+}
+
+export interface DiffFile {
+  path: string;
+  oldHeader: string;
+  newHeader: string;
+  isBinary: boolean;
+  isPropertyOnly: boolean;
+  additions: number;
+  deletions: number;
+  hunks: DiffHunk[];
+  rawMeta: string[];
+}
+
+export interface DiffResult {
+  files: DiffFile[];
+  truncated: boolean;
+  totalBytes: number;
+}
+
+export interface ImageDiffData {
+  path: string;
+  mimeType: string;
+  oldDataUri?: string | null;
+  newDataUri?: string | null;
+  oldBytes?: number | null;
+  newBytes?: number | null;
+  tooLarge: boolean;
+}
+
+export interface ShelfItem {
+  id: string;
+  name: string;
+  wcPath: string;
+  createdAt: string;
+  message: string;
+  files: string[];
+  patchPath: string;
+  lineAdditions: number;
+  lineDeletions: number;
+}
+
+export interface CheckoutOptions {
+  url: string;
+  targetDir: string;
+  revision?: string | null;
+  depth?: string | null;
+  ignoreExternals?: boolean;
+  storePristine?: boolean | null;
+  compatibleVersion?: string | null;
+  auth?: AuthOptions | null;
+}
+
+export interface MergeOptions {
+  wcPath: string;
+  mode: "range" | "reintegrate" | "two-tree";
+  sourceUrl?: string | null;
+  sourceRevRange?: string | null;
+  url1?: string | null;
+  rev1?: string | null;
+  url2?: string | null;
+  rev2?: string | null;
+  dryRun?: boolean;
+  ignoreAncestry?: boolean;
+  accept?: string | null;
+  auth?: AuthOptions | null;
+}
+
+export interface CleanupOptions {
+  wcPath: string;
+  removeUnversioned?: boolean;
+  removeIgnored?: boolean;
+  vacuumPristines?: boolean;
+  includeExternals?: boolean;
+}
+
+export interface ActivityEvent {
+  taskId: string;
+  command: string;
+  stream: "meta" | "stdout" | "stderr" | "done";
+  line: string;
+  exitCode?: number | null;
+  durationMs?: number | null;
+  timestamp: string;
+}
+
+export interface WorkingCopyBookmark {
+  id: string;
+  name: string;
+  path: string;
+  url?: string | null;
+  wcFormat?: number | null;
+  storePristine?: boolean | null;
+  lastOpened: string;
+}
+
+export interface RepoBookmark {
+  id: string;
+  name: string;
+  url: string;
+}
+
+export interface AppSettings {
+  svnBinaryPath?: string | null;
+  language: "zh" | "en";
+  theme: "system" | "light" | "dark";
+  defaultStorePristine?: boolean | null;
+  defaultCompatibleVersion?: string | null;
+  externalEditor?: string | null;
+}
+
+export interface AppConfig {
+  workingCopies: WorkingCopyBookmark[];
+  repositories: RepoBookmark[];
+  settings: AppSettings;
+  recentCommitMessages: string[];
+  shelves: ShelfItem[];
+}
+
+export interface CommandOutputResult {
+  stdout: string;
+  stderr: string;
+  lines: string[];
+}
+
+export type StructuredSvnError =
+  | { kind: "BinaryNotFound"; details: { searched: string[] } }
+  | { kind: "AuthRequired"; details: { realm?: string | null; message: string } }
+  | { kind: "SslCertUntrusted"; details: { failures: string[]; message: string } }
+  | { kind: "WorkingCopyLocked"; details: { path?: string | null; message: string } }
+  | { kind: "WorkingCopyTooOld"; details: { message: string } }
+  | { kind: "Conflict"; details: { message: string } }
+  | { kind: "Cancelled" }
+  | { kind: "CommandFailed"; details: { code?: number | null; stderr: string; command: string } }
+  | { kind: "ParseError"; details: { message: string } }
+  | { kind: "Io"; details: { message: string } };
+
+export type ActiveTab = "status" | "log" | "blame" | "repo" | "properties" | "shelves" | "info";

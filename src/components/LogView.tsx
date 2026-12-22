@@ -1,0 +1,370 @@
+import { useEffect, useState } from "react";
+import {
+  ArrowDownToLine,
+  Download,
+  GitBranch,
+  GitCompare,
+  History,
+  RotateCcw,
+  Search,
+} from "lucide-react";
+import type { I18nDict } from "../i18n/zh";
+import type { DiffResult, LogEntry, LogPath } from "../types/svn";
+import { formatShortDate, statusCssClass } from "../lib/format";
+import { api, formatErrorMessage } from "../lib/tauri";
+import { DiffViewer } from "./DiffViewer";
+
+interface LogViewProps {
+  dict: I18nDict;
+  target: string; // wcPath or URL
+  repoRoot?: string | null;
+  highlightRev?: number | null;
+  onUpdateToRev?: (rev: number) => void;
+  onReverseMerge?: (rev: number) => void;
+  onBranchFromRev?: (rev: number) => void;
+  onExportRev?: (rev: number) => void;
+  onError: (err: unknown) => void;
+}
+
+function actionClass(action: string): string {
+  switch (action.toUpperCase()) {
+    case "A": return statusCssClass("added");
+    case "D": return statusCssClass("deleted");
+    case "R": return statusCssClass("replaced");
+    case "M":
+    default: return statusCssClass("modified");
+  }
+}
+
+export function LogView({
+  dict,
+  target,
+  repoRoot,
+  highlightRev,
+  onUpdateToRev,
+  onReverseMerge,
+  onBranchFromRev,
+  onExportRev,
+  onError,
+}: LogViewProps) {
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [limit, setLimit] = useState(100);
+  const [stopOnCopy, setStopOnCopy] = useState(false);
+  const [mergeHistory, setMergeHistory] = useState(false);
+  const [search, setSearch] = useState("");
+  const [selectedRevs, setSelectedRevs] = useState<number[]>([]);
+  const [focusedEntry, setFocusedEntry] = useState<LogEntry | null>(null);
+  const [diff, setDiff] = useState<DiffResult | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [ignoreWs, setIgnoreWs] = useState(false);
+  const [focusedDiffTarget, setFocusedDiffTarget] = useState<string | null>(null);
+
+  const loadLogs = async (lim = limit, searchText = search) => {
+    if (!target) return;
+    setLoading(true);
+    try {
+      const items = await api.log(
+        target,
+        lim,
+        null,
+        null,
+        stopOnCopy,
+        mergeHistory,
+        searchText.trim() || null
+      );
+      setLogs(items);
+      if (highlightRev) {
+        const hit = items.find((i) => i.revision === highlightRev);
+        if (hit) {
+          setFocusedEntry(hit);
+          setSelectedRevs([hit.revision]);
+          return;
+        }
+      }
+      if (!focusedEntry && items.length > 0) {
+        setFocusedEntry(items[0]);
+        setSelectedRevs([items[0].revision]);
+      }
+    } catch (err) {
+      onError(err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadLogs(limit, search);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target, stopOnCopy, mergeHistory, highlightRev]);
+
+  const loadRevDiff = async (rev: number, path?: string | null, ws = ignoreWs) => {
+    setDiffLoading(true);
+    try {
+      const diffTarget = path && repoRoot ? `${repoRoot.replace(/\/+$/, "")}${path}` : target;
+      setFocusedDiffTarget(path || null);
+      const res = await api.diffRevisions(diffTarget, null, null, rev, ws);
+      setDiff(res);
+    } catch (err) {
+      setDiff(null);
+      onError(formatErrorMessage(err));
+    } finally {
+      setDiffLoading(false);
+    }
+  };
+
+  const compareSelectedTwo = async () => {
+    if (selectedRevs.length !== 2) return;
+    const [a, b] = [...selectedRevs].sort((x, y) => x - y);
+    setDiffLoading(true);
+    try {
+      const res = await api.diffRevisions(target, String(a), String(b), null, ignoreWs);
+      setDiff(res);
+      setFocusedDiffTarget(`r${a}:r${b}`);
+    } catch (err) {
+      onError(err);
+    } finally {
+      setDiffLoading(false);
+    }
+  };
+
+  const handleRowClick = (e: React.MouseEvent, entry: LogEntry) => {
+    if (e.metaKey || e.ctrlKey) {
+      setSelectedRevs((prev) => {
+        if (prev.includes(entry.revision)) return prev.filter((r) => r !== entry.revision);
+        if (prev.length >= 2) return [prev[1], entry.revision];
+        return [...prev, entry.revision];
+      });
+    } else {
+      setSelectedRevs([entry.revision]);
+    }
+    setFocusedEntry(entry);
+    void loadRevDiff(entry.revision, null, ignoreWs);
+  };
+
+  return (
+    <div className="view-body">
+      <div className="subbar">
+        <div className="subbar-group">
+          <div className="search-box">
+            <Search size={13} />
+            <input
+              className="input sm"
+              style={{ width: 210 }}
+              placeholder={dict.common.search}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void loadLogs(limit, search);
+              }}
+            />
+          </div>
+          <button className="btn sm" onClick={() => void loadLogs(limit, search)} disabled={loading}>
+            {dict.common.refresh}
+          </button>
+          <label className="checkbox-row" style={{ fontSize: 11.8, color: "var(--text-secondary)" }}>
+            <input type="checkbox" checked={stopOnCopy} onChange={(e) => setStopOnCopy(e.target.checked)} />
+            {dict.log.stopOnCopy}
+          </label>
+          <label className="checkbox-row" style={{ fontSize: 11.8, color: "var(--text-secondary)" }}>
+            <input type="checkbox" checked={mergeHistory} onChange={(e) => setMergeHistory(e.target.checked)} />
+            {dict.log.mergeHistory}
+          </label>
+        </div>
+
+        <div className="subbar-group">
+          {selectedRevs.length === 2 ? (
+            <button className="btn sm primary" onClick={() => void compareSelectedTwo()}>
+              <GitCompare size={13} />
+              {dict.log.compareTwo} (r{Math.min(...selectedRevs)} : r{Math.max(...selectedRevs)})
+            </button>
+          ) : (
+            <span style={{ fontSize: 11.2, color: "var(--text-tertiary)" }}>{dict.log.hintCompare}</span>
+          )}
+          <button
+            className="btn sm"
+            onClick={() => {
+              const next = limit + 100;
+              setLimit(next);
+              void loadLogs(next, search);
+            }}
+            disabled={loading}
+          >
+            {dict.log.loadMore}
+          </button>
+        </div>
+      </div>
+
+      <div className="split-v">
+        {/* Top: Log table */}
+        <div className="list-scroll" style={{ flex: "0 0 46%", borderBottom: "1px solid var(--border-subtle)" }}>
+          {loading && logs.length === 0 ? (
+            <div className="empty-state">{dict.common.loading}</div>
+          ) : logs.length === 0 ? (
+            <div className="empty-state">
+              <History size={22} />
+              <strong>{dict.log.noLogs}</strong>
+            </div>
+          ) : (
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 78 }}>{dict.log.colRev}</th>
+                  <th>{dict.log.colMessage}</th>
+                  <th style={{ width: 120 }}>{dict.log.colAuthor}</th>
+                  <th style={{ width: 145 }}>{dict.log.colDate}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {logs.map((entry) => {
+                  const selected = selectedRevs.includes(entry.revision);
+                  const firstLine = entry.message.split("\n")[0] || "(no message)";
+                  return (
+                    <tr
+                      key={entry.revision}
+                      className={`row-item ${selected ? "selected" : ""}`}
+                      onClick={(e) => handleRowClick(e, entry)}
+                    >
+                      <td className="mono" style={{ fontWeight: 650, color: "var(--accent-text)" }}>
+                        r{entry.revision}
+                      </td>
+                      <td>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {firstLine}
+                          </span>
+                          {entry.paths.length > 0 && (
+                            <span className="fmt-tag legacy">{entry.paths.length}</span>
+                          )}
+                          {entry.mergedRevisions.length > 0 && (
+                            <span className="fmt-tag">+{entry.mergedRevisions.length}m</span>
+                          )}
+                        </div>
+                      </td>
+                      <td style={{ color: "var(--text-secondary)" }}>{entry.author || "—"}</td>
+                      <td className="mono" style={{ fontSize: 11.3, color: "var(--text-tertiary)" }}>
+                        {formatShortDate(entry.date)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        {/* Bottom: Details + Changed paths + Diff */}
+        <div className="split-h" style={{ flex: 1 }}>
+          <div style={{ width: "36%", minWidth: 260, borderRight: "1px solid var(--border-subtle)", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+            {!focusedEntry ? (
+              <div className="empty-state">{dict.log.selectLog}</div>
+            ) : (
+              <div className="list-scroll" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+                  <span className="mono" style={{ fontWeight: 700, fontSize: 14, color: "var(--accent-text)" }}>
+                    r{focusedEntry.revision}
+                  </span>
+                  <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                    {onUpdateToRev && (
+                      <button className="btn sm" onClick={() => onUpdateToRev(focusedEntry.revision)} title={dict.log.updateToRev}>
+                        <ArrowDownToLine size={12} />
+                      </button>
+                    )}
+                    {onReverseMerge && (
+                      <button className="btn sm" onClick={() => onReverseMerge(focusedEntry.revision)} title={dict.log.reverseMerge}>
+                        <RotateCcw size={12} />
+                      </button>
+                    )}
+                    {onBranchFromRev && (
+                      <button className="btn sm" onClick={() => onBranchFromRev(focusedEntry.revision)} title={dict.log.branchFromRev}>
+                        <GitBranch size={12} />
+                      </button>
+                    )}
+                    {onExportRev && (
+                      <button className="btn sm" onClick={() => onExportRev(focusedEntry.revision)} title={dict.log.exportRev}>
+                        <Download size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div style={{ fontSize: 11.8, color: "var(--text-tertiary)" }}>
+                  {focusedEntry.author} · {formatShortDate(focusedEntry.date)}
+                </div>
+
+                <div
+                  style={{
+                    background: "var(--bg-surface-alt)",
+                    border: "1px solid var(--border-subtle)",
+                    borderRadius: "var(--radius-sm)",
+                    padding: "8px 10px",
+                    whiteSpace: "pre-wrap",
+                    wordBreak: "break-word",
+                    fontSize: 12.5,
+                  }}
+                >
+                  {focusedEntry.message || "(no commit message)"}
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 11.2, fontWeight: 650, color: "var(--text-tertiary)", marginBottom: 6, textTransform: "uppercase" }}>
+                    {dict.log.changedPaths} ({focusedEntry.paths.length})
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                    {focusedEntry.paths.map((p: LogPath, idx: number) => (
+                      <button
+                        key={`${p.path}-${idx}`}
+                        className={`tree-row ${focusedDiffTarget === p.path ? "selected" : ""}`}
+                        style={{ borderRadius: 5, borderBottom: "none", textAlign: "left", width: "100%" }}
+                        onClick={() => void loadRevDiff(focusedEntry.revision, p.path, ignoreWs)}
+                      >
+                        <span className={`st-badge ${actionClass(p.action)}`}>{p.action}</span>
+                        <span className="mono" style={{ fontSize: 11.4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {p.path}
+                        </span>
+                        {p.copyfromPath && (
+                          <span style={{ fontSize: 10.5, color: "var(--text-tertiary)", flexShrink: 0 }}>
+                            ({dict.log.copyFrom} {p.copyfromPath}@{p.copyfromRev})
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {focusedEntry.mergedRevisions.length > 0 && (
+                  <div>
+                    <div style={{ fontSize: 11.2, fontWeight: 650, color: "var(--text-tertiary)", marginBottom: 6 }}>
+                      {dict.log.mergedRevs} ({focusedEntry.mergedRevisions.length})
+                    </div>
+                    {focusedEntry.mergedRevisions.map((m) => (
+                      <div key={m.revision} style={{ fontSize: 11.5, padding: "4px 6px", color: "var(--text-secondary)" }}>
+                        <strong className="mono">r{m.revision}</strong> {m.author}: {m.message.split("\n")[0]}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+            <DiffViewer
+              dict={dict}
+              diff={diff}
+              loading={diffLoading}
+              ignoreWhitespace={ignoreWs}
+              onToggleIgnoreWhitespace={() => {
+                const next = !ignoreWs;
+                setIgnoreWs(next);
+                if (focusedEntry) {
+                  void loadRevDiff(focusedEntry.revision, focusedDiffTarget, next);
+                }
+              }}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

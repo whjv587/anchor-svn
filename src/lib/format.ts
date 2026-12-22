@@ -1,0 +1,120 @@
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+export function formatShortDate(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function formatCompactDate(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export function extractBranchLabel(relativeUrl?: string | null, fullUrl?: string | null): string {
+  const src = (relativeUrl || fullUrl || "").replace(/^(\^\/)/, "");
+  if (!src) return "";
+  const parts = src.split("/").filter(Boolean);
+  const trunkIdx = parts.indexOf("trunk");
+  if (trunkIdx !== -1) return "trunk";
+  const branchesIdx = parts.indexOf("branches");
+  if (branchesIdx !== -1 && parts[branchesIdx + 1]) {
+    return `branches/${parts[branchesIdx + 1]}`;
+  }
+  const tagsIdx = parts.indexOf("tags");
+  if (tagsIdx !== -1 && parts[tagsIdx + 1]) {
+    return `tags/${parts[tagsIdx + 1]}`;
+  }
+  return parts[parts.length - 1] || src;
+}
+
+export function baseName(path: string): string {
+  const clean = path.replace(/[\\/]+$/, "");
+  const parts = clean.split(/[\\/]/);
+  return parts[parts.length - 1] || clean;
+}
+
+export function parentDir(relPath: string): string {
+  const clean = relPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const idx = clean.lastIndexOf("/");
+  return idx === -1 ? "" : clean.slice(0, idx);
+}
+
+export function makeBranchUrl(sourceUrl: string, kind: "branches" | "tags", name: string): string {
+  const clean = sourceUrl.replace(/\/+$/, "");
+  const safeName = name.trim().replace(/^\/+/, "") || "new-branch";
+  const match = clean.match(/^(.*?)\/(trunk|branches\/[^/]+|tags\/[^/]+)(\/.*)?$/);
+  if (match) {
+    return `${match[1]}/${kind}/${safeName}`;
+  }
+  return `${clean}/${kind}/${safeName}`;
+}
+
+export function statusCodeChar(status: string): string {
+  switch (status) {
+    case "modified": return "M";
+    case "added": return "A";
+    case "deleted": return "D";
+    case "missing": return "!";
+    case "conflicted": return "C";
+    case "unversioned": return "?";
+    case "ignored": return "I";
+    case "replaced": return "R";
+    case "external": return "X";
+    case "obstructed": return "~";
+    case "incomplete": return "!";
+    case "normal": return " ";
+    default: return status ? status[0].toUpperCase() : " ";
+  }
+}
+
+export function statusCssClass(status: string): string {
+  switch (status) {
+    case "modified": return "st-modified";
+    case "added": return "st-added";
+    case "deleted":
+    case "missing": return "st-deleted";
+    case "conflicted": return "st-conflicted";
+    case "replaced": return "st-replaced";
+    case "unversioned":
+    case "ignored":
+    case "normal":
+    default: return "st-unversioned";
+  }
+}
+
+export function joinPath(base: string, rel: string): string {
+  const b = base.replace(/[\\/]+$/, "");
+  const r = rel.replace(/^[\\/]+/, "");
+  if (!r) return b;
+  const sep = b.includes("\\") ? "\\" : "/";
+  return `${b}${sep}${r.replace(/[\\/]/g, sep)}`;
+}
+
+export function isModifiedLike(itemStatus: string, propsStatus: string, treeConflicted: boolean): boolean {
+  if (treeConflicted) return true;
+  if (itemStatus !== "normal" && itemStatus !== "none" && itemStatus !== "ignored") return true;
+  if (propsStatus !== "none" && propsStatus !== "normal") return true;
+  return false;
+}
+
+export function isCommitableStatus(itemStatus: string, propsStatus: string): boolean {
+  if (["modified", "added", "deleted", "replaced"].includes(itemStatus)) return true;
+  if (["modified"].includes(propsStatus)) return true;
+  return false;
+}

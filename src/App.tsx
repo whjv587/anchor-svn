@@ -1,0 +1,1484 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
+import {
+  Archive,
+  CheckCircle2,
+  FileCode2,
+  FileDiff,
+  FolderOpen,
+  GitBranch,
+  History,
+  Info,
+  Lock,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Server,
+  ShieldAlert,
+  SlidersHorizontal,
+  Terminal,
+  Trash2,
+  Unlock,
+  XCircle,
+} from "lucide-react";
+
+import { fmt, getDict } from "./i18n";
+import { baseName, isCommitableStatus, isModifiedLike, joinPath, parentDir } from "./lib/format";
+import { api, formatErrorMessage, parseStructuredError } from "./lib/tauri";
+import type {
+  ActiveTab,
+  ActivityEvent,
+  AppConfig,
+  AppSettings,
+  AuthOptions,
+  CheckoutOptions,
+  CleanupOptions,
+  CommandOutputResult,
+  DiffResult,
+  ImageDiffData,
+  MergeOptions,
+  RepoBookmark,
+  StatusEntry,
+  SvnVersionInfo,
+  WcInfo,
+  WorkingCopyBookmark,
+} from "./types/svn";
+
+import { Titlebar } from "./components/Titlebar";
+import { Sidebar } from "./components/Sidebar";
+import { WelcomeView } from "./components/WelcomeView";
+import { StatusView } from "./components/StatusView";
+import { LogView } from "./components/LogView";
+import { BlameView } from "./components/BlameView";
+import { RepoBrowser } from "./components/RepoBrowser";
+import { PropertiesView } from "./components/PropertiesView";
+import { ShelvesView } from "./components/ShelvesView";
+import { WcInfoView } from "./components/WcInfoView";
+import { ActivityDrawer } from "./components/ActivityDrawer";
+import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
+
+import { CheckoutModal } from "./components/modals/CheckoutModal";
+import { CommitModal } from "./components/modals/CommitModal";
+import { BranchTagModal } from "./components/modals/BranchTagModal";
+import { MergeModal } from "./components/modals/MergeModal";
+import { SwitchRelocateModal } from "./components/modals/SwitchRelocateModal";
+import { CleanupUpgradeModal } from "./components/modals/CleanupUpgradeModal";
+import { ConflictModal } from "./components/modals/ConflictModal";
+import { AuthModal } from "./components/modals/AuthModal";
+import { PatchExportModal } from "./components/modals/PatchExportModal";
+import { SettingsModal } from "./components/modals/SettingsModal";
+
+interface Toast {
+  id: string;
+  message: string;
+  kind: "success" | "error" | "info" | "warn";
+}
+
+type ModalState =
+  | null
+  | { type: "checkout"; initialUrl?: string }
+  | { type: "commit" }
+  | { type: "branchTag"; sourceUrl: string; revision?: string }
+  | { type: "merge"; initialRevRange?: string }
+  | { type: "switch" }
+  | { type: "relocate" }
+  | { type: "cleanup"; tab: "cleanup" | "upgrade" }
+  | { type: "conflict"; paths: string[] }
+  | { type: "create-patch" }
+  | { type: "apply-patch" }
+  | { type: "export"; source?: string; revision?: string }
+  | { type: "settings" }
+  | {
+      type: "auth";
+      mode: "auth" | "ssl";
+      realm?: string | null;
+      sslFailures?: string[];
+      message: string;
+      retry: (auth: AuthOptions) => void;
+    };
+
+export default function App() {
+  const [platform, setPlatform] = useState("macos");
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [svnVersion, setSvnVersion] = useState<SvnVersionInfo | null>(null);
+
+  const [activeWcPath, setActiveWcPath] = useState<string | null>(null);
+  const [activeWcInfo, setActiveWcInfo] = useState<WcInfo | null>(null);
+  const [activeRepoUrl, setActiveRepoUrl] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<ActiveTab>("status");
+
+  const [statusEntries, setStatusEntries] = useState<StatusEntry[]>([]);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [includeAllFiles, setIncludeAllFiles] = useState(false);
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
+  const [focusedEntry, setFocusedEntry] = useState<StatusEntry | null>(null);
+  const [wcChangeCounts, setWcChangeCounts] = useState<Record<string, { modified: number; conflicted: number }>>({});
+
+  const [diff, setDiff] = useState<DiffResult | null>(null);
+  const [imageDiff, setImageDiff] = useState<ImageDiffData | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [ignoreWs, setIgnoreWs] = useState(false);
+
+  const [logTarget, setLogTarget] = useState<string>("");
+  const [logHighlightRev, setLogHighlightRev] = useState<number | null>(null);
+  const [blameTarget, setBlameTarget] = useState<string>("");
+  const [propsTarget, setPropsTarget] = useState<string>("");
+
+  const [busy, setBusy] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [activityHeight, setActivityHeight] = useState(210);
+  const [activityEvents, setActivityEvents] = useState<ActivityEvent[]>([]);
+  const [activeTasks, setActiveTasks] = useState<Set<string>>(new Set());
+  const [sidebarWidth, setSidebarWidth] = useState(248);
+
+  const [modal, setModal] = useState<ModalState>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const lastAuthRef = useRef<AuthOptions | null>(null);
+
+  const lang = config?.settings.language ?? "zh";
+  const theme = config?.settings.theme ?? "system";
+  const dict = useMemo(() => getDict(lang), [lang]);
+
+  const notify = useCallback((message: string, kind: Toast["kind"] = "info") => {
+    const id = crypto.randomUUID();
+    setToasts((prev) => [...prev.slice(-4), { id, message, kind }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
+  const handleError = useCallback(
+    (err: unknown, retryFn?: (auth: AuthOptions) => void) => {
+      const s = parseStructuredError(err);
+      if (s?.kind === "Cancelled") return;
+      if (s?.kind === "AuthRequired" && retryFn) {
+        setModal({
+          type: "auth",
+          mode: "auth",
+          realm: s.details.realm,
+          message: s.details.message,
+          retry: (auth) => {
+            lastAuthRef.current = auth;
+            retryFn(auth);
+          },
+        });
+        return;
+      }
+      if (s?.kind === "SslCertUntrusted" && retryFn) {
+        setModal({
+          type: "auth",
+          mode: "ssl",
+          sslFailures: s.details.failures,
+          message: s.details.message,
+          retry: (auth) => {
+            lastAuthRef.current = auth;
+            retryFn(auth);
+          },
+        });
+        return;
+      }
+      if (s?.kind === "WorkingCopyLocked") {
+        notify(dict.toast.lockedMsg, "warn");
+        if (activeWcPath) setModal({ type: "cleanup", tab: "cleanup" });
+        return;
+      }
+      notify(formatErrorMessage(err), "error");
+    },
+    [activeWcPath, dict.toast.lockedMsg, notify]
+  );
+
+  // Sync theme attribute on documentElement
+  useEffect(() => {
+    const apply = () => {
+      const dark =
+        theme === "dark" ||
+        (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    };
+    apply();
+    if (theme === "system") {
+      const mq = window.matchMedia("(prefers-color-scheme: dark)");
+      mq.addEventListener("change", apply);
+      return () => mq.removeEventListener("change", apply);
+    }
+  }, [theme]);
+
+  // Initial boot
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [plat, cfg] = await Promise.all([api.getPlatform(), api.getConfig()]);
+        setPlatform(plat);
+        setConfig(cfg);
+        try {
+          const ver = await api.getSvnVersion(cfg.settings.svnBinaryPath);
+          setSvnVersion(ver);
+        } catch {
+          setSvnVersion(null);
+        }
+        if (cfg.workingCopies.length > 0) {
+          setActiveWcPath(cfg.workingCopies[0].path);
+        }
+      } catch (err) {
+        notify(formatErrorMessage(err), "error");
+      }
+    })();
+  }, [notify]);
+
+  // Listen to streaming activity logs
+  useEffect(() => {
+    const unlisten = listen<ActivityEvent>("svn:activity", (ev) => {
+      const p = ev.payload;
+      setActivityEvents((prev) => {
+        const next = prev.length > 800 ? prev.slice(prev.length - 600) : prev;
+        return [...next, p];
+      });
+      setActiveTasks((prev) => {
+        const next = new Set(prev);
+        if (p.stream === "meta") next.add(p.taskId);
+        else if (p.stream === "done") next.delete(p.taskId);
+        return next;
+      });
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  const loadDiffForEntry = useCallback(
+    async (wcPath: string, entry: StatusEntry | null, ws = ignoreWs) => {
+      if (!entry || entry.isDir || entry.itemStatus === "unversioned" || entry.itemStatus === "ignored") {
+        setDiff(null);
+        setImageDiff(null);
+        return;
+      }
+      setDiffLoading(true);
+      try {
+        const img = await api.imageDiff(wcPath, entry.relPath, lastAuthRef.current);
+        if (img) {
+          setImageDiff(img);
+          setDiff(null);
+        } else {
+          setImageDiff(null);
+          const d = await api.diffWorking(wcPath, [entry.relPath], ws, lastAuthRef.current);
+          setDiff(d);
+        }
+      } catch (err) {
+        handleError(err, (auth) => {
+          void api.diffWorking(wcPath, [entry.relPath], ws, auth).then(setDiff).catch(() => {});
+        });
+      } finally {
+        setDiffLoading(false);
+      }
+    },
+    [handleError, ignoreWs]
+  );
+
+  const refreshWc = useCallback(
+    async (wcPath: string, checkUpdates = false, incAll = includeAllFiles, auth = lastAuthRef.current) => {
+      setStatusLoading(true);
+      setBusy(true);
+      try {
+        const [info, statuses] = await Promise.all([
+          api.wcInfo(wcPath, null, auth),
+          api.status(wcPath, checkUpdates, true, incAll, auth),
+        ]);
+        setActiveWcInfo(info);
+        setStatusEntries(statuses);
+
+        const modCount = statuses.filter((s) => isModifiedLike(s.itemStatus, s.propsStatus, s.treeConflicted)).length;
+        const confCount = statuses.filter((s) => s.itemStatus === "conflicted" || s.propsStatus === "conflicted" || s.treeConflicted).length;
+        setWcChangeCounts((prev) => ({
+          ...prev,
+          [wcPath]: { modified: modCount, conflicted: confCount },
+        }));
+
+        // Update bookmark metadata silently
+        const updatedCfg = await api.upsertWorkingCopy({
+          id: wcPath,
+          name: baseName(wcPath),
+          path: wcPath,
+          url: info.url,
+          wcFormat: info.wcFormat ?? null,
+          storePristine: info.storePristine ?? null,
+          lastOpened: new Date().toISOString(),
+        });
+        setConfig(updatedCfg);
+
+        // Keep selection in sync
+        if (focusedEntry) {
+          const still = statuses.find((s) => s.relPath === focusedEntry.relPath) ?? null;
+          setFocusedEntry(still);
+          if (still) void loadDiffForEntry(wcPath, still);
+          else {
+            setDiff(null);
+            setImageDiff(null);
+          }
+        }
+      } catch (err) {
+        handleError(err, (a) => void refreshWc(wcPath, checkUpdates, incAll, a));
+      } finally {
+        setStatusLoading(false);
+        setBusy(false);
+      }
+    },
+    [focusedEntry, handleError, includeAllFiles, loadDiffForEntry]
+  );
+
+  // When active WC changes, load it and attach watcher
+  useEffect(() => {
+    if (!activeWcPath) {
+      void api.watchWorkingCopy(null);
+      return;
+    }
+    setLogTarget(activeWcPath);
+    setFocusedEntry(null);
+    setSelectedPaths(new Set());
+    setDiff(null);
+    setImageDiff(null);
+    void api.watchWorkingCopy(activeWcPath);
+    void refreshWc(activeWcPath, false, includeAllFiles);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeWcPath]);
+
+  // Listen to debounced FS changes
+  useEffect(() => {
+    const unlisten = listen<string>("wc:fs-changed", (ev) => {
+      if (activeWcPath && ev.payload === activeWcPath && !busy) {
+        void refreshWc(activeWcPath, false, includeAllFiles);
+      }
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, [activeWcPath, busy, includeAllFiles, refreshWc]);
+
+  const modifiedCount = useMemo(
+    () => statusEntries.filter((s) => isModifiedLike(s.itemStatus, s.propsStatus, s.treeConflicted)).length,
+    [statusEntries]
+  );
+  const incomingCount = useMemo(
+    () => statusEntries.filter((s) => s.repoItemStatus && s.repoItemStatus !== "none").length,
+    [statusEntries]
+  );
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && modal) {
+        setModal(null);
+        return;
+      }
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === "r" && activeWcPath) {
+        e.preventDefault();
+        void refreshWc(activeWcPath, false, includeAllFiles);
+      } else if (k === "u" && e.shiftKey && activeWcPath) {
+        e.preventDefault();
+        void refreshWc(activeWcPath, true, includeAllFiles);
+      } else if (k === "u" && activeWcPath) {
+        e.preventDefault();
+        void handleUpdate();
+      } else if (k === "k" && activeWcPath) {
+        e.preventDefault();
+        setModal({ type: "commit" });
+      } else if (k === "j") {
+        e.preventDefault();
+        setActivityOpen((v) => !v);
+      } else if (k === ",") {
+        e.preventDefault();
+        setModal({ type: "settings" });
+      } else if (["1", "2", "3", "4", "5", "6", "7"].includes(k) && activeWcPath) {
+        const tabs: ActiveTab[] = ["status", "log", "blame", "repo", "properties", "shelves", "info"];
+        setActiveTab(tabs[Number(k) - 1]);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeWcPath, includeAllFiles, modal, refreshWc]);
+
+  const handleOpenExistingWc = async () => {
+    const selected = await open({ directory: true, multiple: false });
+    if (typeof selected !== "string") return;
+    try {
+      const info = await api.wcInfo(selected);
+      const updated = await api.upsertWorkingCopy({
+        id: selected,
+        name: baseName(selected),
+        path: selected,
+        url: info.url,
+        wcFormat: info.wcFormat ?? null,
+        storePristine: info.storePristine ?? null,
+        lastOpened: new Date().toISOString(),
+      });
+      setConfig(updated);
+      setActiveWcPath(selected);
+      setActiveTab("status");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleCreateLocalRepo = async () => {
+    const selected = await open({ directory: true, multiple: false });
+    if (typeof selected !== "string") return;
+    try {
+      const repoUrl = await api.createLocalRepo(selected);
+      await api.remoteMkdir(`${repoUrl}/trunk`, "Initial trunk", true);
+      await api.remoteMkdir(`${repoUrl}/branches`, "Initial branches", true);
+      await api.remoteMkdir(`${repoUrl}/tags`, "Initial tags", true);
+      const updated = await api.upsertRepository({
+        id: crypto.randomUUID(),
+        name: baseName(selected),
+        url: repoUrl,
+      });
+      setConfig(updated);
+      setActiveWcPath(null);
+      setActiveRepoUrl(repoUrl);
+      setActiveTab("repo");
+      notify(`${dict.toast.repoCreated}: ${repoUrl}`, "success");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleAddRepo = async () => {
+    const url = window.prompt(dict.common.url, "https://");
+    if (!url?.trim()) return;
+    const name = window.prompt(dict.common.name, baseName(url.trim())) || baseName(url.trim());
+    try {
+      const updated = await api.upsertRepository({
+        id: crypto.randomUUID(),
+        name: name.trim(),
+        url: url.trim(),
+      });
+      setConfig(updated);
+      setActiveWcPath(null);
+      setActiveRepoUrl(url.trim());
+      setActiveTab("repo");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleCheckout = async (opts: CheckoutOptions, auth?: AuthOptions) => {
+    setBusy(true);
+    try {
+      await api.checkout({ ...opts, auth: auth ?? lastAuthRef.current });
+      notify(dict.toast.checkedOut, "success");
+      const info = await api.wcInfo(opts.targetDir);
+      const updated = await api.upsertWorkingCopy({
+        id: opts.targetDir,
+        name: baseName(opts.targetDir),
+        path: opts.targetDir,
+        url: info.url,
+        wcFormat: info.wcFormat ?? null,
+        storePristine: info.storePristine ?? null,
+        lastOpened: new Date().toISOString(),
+      });
+      setConfig(updated);
+      setActiveWcPath(opts.targetDir);
+      setActiveTab("status");
+    } catch (err) {
+      handleError(err, (a) => void handleCheckout(opts, a));
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpdate = async (revision?: string, auth?: AuthOptions) => {
+    if (!activeWcPath) return;
+    setBusy(true);
+    try {
+      await api.update(activeWcPath, [], revision ?? null, null, false, auth ?? lastAuthRef.current);
+      notify(dict.toast.updated, "success");
+      await refreshWc(activeWcPath, false, includeAllFiles);
+    } catch (err) {
+      handleError(err, (a) => void handleUpdate(revision, a));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCommit = async (paths: string[], message: string, keepLocks: boolean, auth?: AuthOptions) => {
+    if (!activeWcPath) return;
+    setBusy(true);
+    try {
+      await api.commit(activeWcPath, paths, message, keepLocks, null, auth ?? lastAuthRef.current);
+      notify(dict.toast.committed, "success");
+      const cfg = await api.getConfig();
+      setConfig(cfg);
+      setSelectedPaths(new Set());
+      await refreshWc(activeWcPath, false, includeAllFiles);
+    } catch (err) {
+      handleError(err, (a) => void handleCommit(paths, message, keepLocks, a));
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBranchTag = async (
+    src: string,
+    dst: string,
+    message: string,
+    revision: string | null,
+    parents: boolean,
+    auth?: AuthOptions
+  ) => {
+    setBusy(true);
+    try {
+      await api.copy(src, dst, message, revision, parents, auth ?? lastAuthRef.current);
+      notify(dict.toast.committed, "success");
+      if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
+    } catch (err) {
+      handleError(err, (a) => void handleBranchTag(src, dst, message, revision, parents, a));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMerge = async (opts: MergeOptions): Promise<CommandOutputResult> => {
+    setBusy(true);
+    try {
+      const res = await api.merge({ ...opts, auth: lastAuthRef.current });
+      if (!opts.dryRun) {
+        notify(dict.toast.merged, "success");
+        if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
+      }
+      return res;
+    } catch (err) {
+      handleError(err);
+      throw err;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSwitch = async (url: string, revision: string | null, ignoreAncestry: boolean) => {
+    if (!activeWcPath) return;
+    setBusy(true);
+    try {
+      await api.switchUrl(activeWcPath, url, revision, ignoreAncestry, lastAuthRef.current);
+      notify(dict.toast.switched, "success");
+      await refreshWc(activeWcPath, false, includeAllFiles);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRelocate = async (fromUrl: string, toUrl: string) => {
+    if (!activeWcPath) return;
+    setBusy(true);
+    try {
+      await api.relocate(activeWcPath, fromUrl, toUrl, lastAuthRef.current);
+      notify(dict.toast.relocated, "success");
+      await refreshWc(activeWcPath, false, includeAllFiles);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCleanup = async (opts: CleanupOptions) => {
+    setBusy(true);
+    try {
+      await api.cleanup(opts);
+      notify(dict.toast.cleaned, "success");
+      if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpgrade = async (compatibleVersion: string | null) => {
+    if (!activeWcPath) return;
+    setBusy(true);
+    try {
+      await api.upgrade(activeWcPath, compatibleVersion);
+      notify(dict.toast.upgraded, "success");
+      await refreshWc(activeWcPath, false, includeAllFiles);
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveSettings = async (next: AppSettings) => {
+    try {
+      const updated = await api.updateSettings(next);
+      setConfig(updated);
+      try {
+        const ver = await api.getSvnVersion(next.svnBinaryPath);
+        setSvnVersion(ver);
+      } catch {
+        setSvnVersion(null);
+      }
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const toggleLang = () => {
+    if (!config) return;
+    void handleSaveSettings({
+      ...config.settings,
+      language: config.settings.language === "zh" ? "en" : "zh",
+    });
+  };
+
+  const cycleTheme = () => {
+    if (!config) return;
+    const order: Array<"system" | "light" | "dark"> = ["system", "light", "dark"];
+    const next = order[(order.indexOf(config.settings.theme) + 1) % order.length];
+    void handleSaveSettings({ ...config.settings, theme: next });
+  };
+
+  const openStatusContextMenu = (e: React.MouseEvent, entry: StatusEntry) => {
+    e.preventDefault();
+    if (!activeWcPath) return;
+
+    const targets = selectedPaths.has(entry.relPath)
+      ? Array.from(selectedPaths)
+      : [entry.relPath];
+    const isUnversioned = entry.itemStatus === "unversioned";
+    const isConflicted = entry.itemStatus === "conflicted" || entry.propsStatus === "conflicted" || entry.treeConflicted;
+    const isLocked = Boolean(entry.lockOwner);
+
+    const items: ContextMenuItem[] = [
+      {
+        id: "commit",
+        label: dict.status.ctxCommit,
+        icon: <FileDiff size={13} />,
+        disabled: !targets.some((p) => {
+          const se = statusEntries.find((x) => x.relPath === p);
+          return se ? isCommitableStatus(se.itemStatus, se.propsStatus) : false;
+        }),
+        onClick: () => {
+          setSelectedPaths(new Set(targets));
+          setModal({ type: "commit" });
+        },
+      },
+      {
+        id: "revert",
+        label: dict.status.ctxRevert,
+        icon: <RotateCcw size={13} />,
+        disabled: isUnversioned,
+        onClick: async () => {
+          if (!window.confirm(fmt(dict.status.confirmRevert, { count: targets.length }))) return;
+          try {
+            await api.revert(activeWcPath, targets, true);
+            notify(dict.toast.reverted, "success");
+            await refreshWc(activeWcPath, false, includeAllFiles);
+          } catch (err) {
+            handleError(err);
+          }
+        },
+      },
+      { id: "s1", label: "", separator: true },
+      ...(isUnversioned
+        ? [
+            {
+              id: "add",
+              label: dict.status.ctxAdd,
+              icon: <Plus size={13} />,
+              onClick: async () => {
+                try {
+                  await api.add(activeWcPath, targets, false, true);
+                  await refreshWc(activeWcPath, false, includeAllFiles);
+                } catch (err) {
+                  handleError(err);
+                }
+              },
+            },
+            {
+              id: "ignore",
+              label: dict.status.ctxIgnore,
+              icon: <SlidersHorizontal size={13} />,
+              onClick: async () => {
+                try {
+                  const dirRel = parentDir(entry.relPath);
+                  const dirFull = dirRel ? joinPath(activeWcPath, dirRel) : activeWcPath;
+                  await api.addToIgnore(dirFull, entry.name);
+                  await refreshWc(activeWcPath, false, includeAllFiles);
+                } catch (err) {
+                  handleError(err);
+                }
+              },
+            },
+          ]
+        : []),
+      ...(isConflicted
+        ? [
+            {
+              id: "resolve",
+              label: dict.status.ctxResolve,
+              icon: <ShieldAlert size={13} />,
+              onClick: () => setModal({ type: "conflict", paths: targets }),
+            },
+          ]
+        : []),
+      {
+        id: "rename",
+        label: dict.status.ctxRename,
+        icon: <GitBranch size={13} />,
+        disabled: isUnversioned || targets.length !== 1,
+        onClick: async () => {
+          const dst = window.prompt(dict.status.renamePrompt, entry.relPath);
+          if (!dst?.trim() || dst.trim() === entry.relPath) return;
+          try {
+            await api.move(activeWcPath, entry.relPath, dst.trim());
+            await refreshWc(activeWcPath, false, includeAllFiles);
+          } catch (err) {
+            handleError(err);
+          }
+        },
+      },
+      {
+        id: "delete",
+        label: dict.status.ctxDelete,
+        icon: <Trash2 size={13} />,
+        danger: true,
+        onClick: async () => {
+          if (!window.confirm(fmt(dict.status.confirmDelete, { count: targets.length }))) return;
+          try {
+            await api.delete(activeWcPath, targets, false, false);
+            await refreshWc(activeWcPath, false, includeAllFiles);
+          } catch (err) {
+            handleError(err);
+          }
+        },
+      },
+      {
+        id: "delete-keep",
+        label: dict.status.ctxDeleteKeepLocal,
+        icon: <Trash2 size={13} />,
+        disabled: isUnversioned,
+        onClick: async () => {
+          try {
+            await api.delete(activeWcPath, targets, true, false);
+            await refreshWc(activeWcPath, false, includeAllFiles);
+          } catch (err) {
+            handleError(err);
+          }
+        },
+      },
+      { id: "s2", label: "", separator: true },
+      isLocked
+        ? {
+            id: "unlock",
+            label: dict.status.ctxUnlock,
+            icon: <Unlock size={13} />,
+            onClick: async () => {
+              try {
+                await api.unlock(activeWcPath, targets, false, lastAuthRef.current);
+                await refreshWc(activeWcPath, false, includeAllFiles);
+              } catch (err) {
+                handleError(err);
+              }
+            },
+          }
+        : {
+            id: "lock",
+            label: dict.status.ctxLock,
+            icon: <Lock size={13} />,
+            disabled: isUnversioned,
+            onClick: async () => {
+              const msg = window.prompt(dict.status.lockPrompt, "");
+              if (msg === null) return;
+              try {
+                await api.lock(activeWcPath, targets, msg, false, lastAuthRef.current);
+                await refreshWc(activeWcPath, false, includeAllFiles);
+              } catch (err) {
+                handleError(err);
+              }
+            },
+          },
+      {
+        id: "cl-add",
+        label: dict.status.ctxChangelist,
+        icon: <Archive size={13} />,
+        disabled: isUnversioned,
+        onClick: async () => {
+          const name = window.prompt(dict.status.changelistPrompt, entry.changelist || "wip");
+          if (!name?.trim()) return;
+          try {
+            await api.changelistAdd(activeWcPath, name.trim(), targets);
+            await refreshWc(activeWcPath, false, includeAllFiles);
+          } catch (err) {
+            handleError(err);
+          }
+        },
+      },
+      ...(entry.changelist
+        ? [
+            {
+              id: "cl-rm",
+              label: dict.status.ctxRemoveChangelist,
+              onClick: async () => {
+                try {
+                  await api.changelistRemove(activeWcPath, targets);
+                  await refreshWc(activeWcPath, false, includeAllFiles);
+                } catch (err) {
+                  handleError(err);
+                }
+              },
+            },
+          ]
+        : []),
+      { id: "s3", label: "", separator: true },
+      {
+        id: "log",
+        label: dict.status.ctxLog,
+        icon: <History size={13} />,
+        onClick: () => {
+          setLogTarget(joinPath(activeWcPath, entry.relPath));
+          setLogHighlightRev(null);
+          setActiveTab("log");
+        },
+      },
+      {
+        id: "blame",
+        label: dict.status.ctxBlame,
+        icon: <FileCode2 size={13} />,
+        disabled: entry.isDir || isUnversioned,
+        onClick: () => {
+          setBlameTarget(entry.relPath);
+          setActiveTab("blame");
+        },
+      },
+      {
+        id: "props",
+        label: dict.status.ctxProps,
+        icon: <SlidersHorizontal size={13} />,
+        disabled: isUnversioned,
+        onClick: () => {
+          setPropsTarget(entry.relPath);
+          setActiveTab("properties");
+        },
+      },
+      { id: "s4", label: "", separator: true },
+      {
+        id: "reveal",
+        label: dict.common.revealInFinder,
+        icon: <FolderOpen size={13} />,
+        onClick: () => void api.revealInFileManager(entry.path),
+      },
+      {
+        id: "editor",
+        label: dict.common.openInEditor,
+        icon: <FileCode2 size={13} />,
+        onClick: () => void api.openInExternalEditor(entry.path),
+      },
+    ];
+
+    setContextMenu({ x: e.clientX, y: e.clientY, items });
+  };
+
+  const openWcContextMenu = (e: React.MouseEvent, wc: WorkingCopyBookmark) => {
+    e.preventDefault();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          id: "reveal",
+          label: dict.common.revealInFinder,
+          icon: <FolderOpen size={13} />,
+          onClick: () => void api.revealInFileManager(wc.path),
+        },
+        {
+          id: "terminal",
+          label: dict.common.openInTerminal,
+          icon: <Terminal size={13} />,
+          onClick: () => void api.openInTerminal(wc.path),
+        },
+        {
+          id: "refresh",
+          label: dict.common.refresh,
+          icon: <RefreshCw size={13} />,
+          onClick: () => {
+            setActiveWcPath(wc.path);
+            void refreshWc(wc.path, false, includeAllFiles);
+          },
+        },
+        { id: "sep", label: "", separator: true },
+        {
+          id: "remove",
+          label: dict.sidebar.removeFromList,
+          icon: <Trash2 size={13} />,
+          danger: true,
+          onClick: async () => {
+            const updated = await api.removeWorkingCopy(wc.id);
+            setConfig(updated);
+            if (activeWcPath === wc.path) {
+              setActiveWcPath(updated.workingCopies[0]?.path ?? null);
+              setActiveWcInfo(null);
+              setStatusEntries([]);
+            }
+          },
+        },
+      ],
+    });
+  };
+
+  const openRepoContextMenu = (e: React.MouseEvent, repo: RepoBookmark) => {
+    e.preventDefault();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          id: "open",
+          label: dict.common.open,
+          icon: <Server size={13} />,
+          onClick: () => {
+            setActiveWcPath(null);
+            setActiveRepoUrl(repo.url);
+            setActiveTab("repo");
+          },
+        },
+        {
+          id: "checkout",
+          label: dict.repo.checkout,
+          onClick: () => setModal({ type: "checkout", initialUrl: repo.url }),
+        },
+        { id: "sep", label: "", separator: true },
+        {
+          id: "remove",
+          label: dict.sidebar.removeFromList,
+          icon: <Trash2 size={13} />,
+          danger: true,
+          onClick: async () => {
+            const updated = await api.removeRepository(repo.id);
+            setConfig(updated);
+            if (activeRepoUrl === repo.url) setActiveRepoUrl(null);
+          },
+        },
+      ],
+    });
+  };
+
+  const startSidebarDrag = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    const onMove = (me: MouseEvent) => {
+      setSidebarWidth(Math.max(190, Math.min(380, startW + me.clientX - startX)));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const startActivityDrag = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = activityHeight;
+    const onMove = (me: MouseEvent) => {
+      setActivityHeight(Math.max(110, Math.min(480, startH - (me.clientY - startY))));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const tabs: Array<{ id: ActiveTab; label: string; icon: React.ReactNode }> = [
+    { id: "status", label: dict.tabs.status, icon: <FileDiff size={13} /> },
+    { id: "log", label: dict.tabs.log, icon: <History size={13} /> },
+    { id: "blame", label: dict.tabs.blame, icon: <FileCode2 size={13} /> },
+    { id: "repo", label: dict.tabs.repo, icon: <Server size={13} /> },
+    { id: "properties", label: dict.tabs.properties, icon: <SlidersHorizontal size={13} /> },
+    { id: "shelves", label: dict.tabs.shelves, icon: <Archive size={13} /> },
+    { id: "info", label: dict.tabs.info, icon: <Info size={13} /> },
+  ];
+
+  const repoBrowserInitialUrl = activeRepoUrl || activeWcInfo?.repoRoot || activeWcInfo?.url || "";
+
+  return (
+    <div className="app-shell">
+      <Titlebar
+        dict={dict}
+        isMac={platform === "macos"}
+        activeWcInfo={activeWcInfo}
+        activeWcPath={activeWcPath}
+        modifiedCount={modifiedCount}
+        incomingCount={incomingCount}
+        runningCount={activeTasks.size}
+        busy={busy}
+        activityOpen={activityOpen}
+        lang={lang}
+        theme={theme}
+        onRefresh={() => activeWcPath && void refreshWc(activeWcPath, false, includeAllFiles)}
+        onCheckUpdates={() => activeWcPath && void refreshWc(activeWcPath, true, includeAllFiles)}
+        onUpdate={() => void handleUpdate()}
+        onCommit={() => setModal({ type: "commit" })}
+        onBranchTag={() =>
+          activeWcInfo && setModal({ type: "branchTag", sourceUrl: activeWcInfo.url })
+        }
+        onMerge={() => setModal({ type: "merge" })}
+        onSwitch={() => setModal({ type: "switch" })}
+        onCleanup={() => setModal({ type: "cleanup", tab: "cleanup" })}
+        onToggleActivity={() => setActivityOpen((v) => !v)}
+        onToggleLang={toggleLang}
+        onCycleTheme={cycleTheme}
+        onOpenSettings={() => setModal({ type: "settings" })}
+      />
+
+      <div className="workspace-body">
+        <Sidebar
+          dict={dict}
+          width={sidebarWidth}
+          workingCopies={config?.workingCopies ?? []}
+          repositories={config?.repositories ?? []}
+          activeWcPath={activeWcPath}
+          activeRepoUrl={activeRepoUrl}
+          wcChangeCounts={wcChangeCounts}
+          svnVersion={svnVersion}
+          onSelectWc={(wc) => {
+            setActiveWcPath(wc.path);
+            setActiveTab("status");
+          }}
+          onSelectRepo={(repo) => {
+            setActiveWcPath(null);
+            setActiveRepoUrl(repo.url);
+            setActiveTab("repo");
+          }}
+          onCheckout={() => setModal({ type: "checkout" })}
+          onOpenExistingWc={() => void handleOpenExistingWc()}
+          onCreateLocalRepo={() => void handleCreateLocalRepo()}
+          onAddRepo={() => void handleAddRepo()}
+          onOpenSettings={() => setModal({ type: "settings" })}
+          onWcContextMenu={openWcContextMenu}
+          onRepoContextMenu={openRepoContextMenu}
+        />
+
+        <div className="splitter-v" onMouseDown={startSidebarDrag} />
+
+        <main className="main-panel">
+          {!activeWcPath && !activeRepoUrl ? (
+            <WelcomeView
+              dict={dict}
+              svnVersion={svnVersion}
+              onCheckout={() => setModal({ type: "checkout" })}
+              onOpenExisting={() => void handleOpenExistingWc()}
+              onBrowseRepo={() => void handleAddRepo()}
+              onCreateDemoRepo={() => void handleCreateLocalRepo()}
+              onOpenSettings={() => setModal({ type: "settings" })}
+            />
+          ) : !activeWcPath && activeRepoUrl ? (
+            <>
+              <div className="tabbar">
+                <div className="tabs-group">
+                  <button
+                    className={`view-tab ${activeTab === "repo" ? "active" : ""}`}
+                    onClick={() => setActiveTab("repo")}
+                  >
+                    <Server size={13} />
+                    {dict.tabs.repo}
+                  </button>
+                  <button
+                    className={`view-tab ${activeTab === "log" ? "active" : ""}`}
+                    onClick={() => {
+                      setLogTarget(activeRepoUrl);
+                      setActiveTab("log");
+                    }}
+                  >
+                    <History size={13} />
+                    {dict.tabs.log}
+                  </button>
+                </div>
+              </div>
+              {activeTab === "log" ? (
+                <LogView
+                  dict={dict}
+                  target={logTarget || activeRepoUrl}
+                  repoRoot={activeRepoUrl}
+                  highlightRev={logHighlightRev}
+                  onBranchFromRev={(rev) =>
+                    setModal({ type: "branchTag", sourceUrl: logTarget || activeRepoUrl, revision: String(rev) })
+                  }
+                  onExportRev={(rev) =>
+                    setModal({ type: "export", source: logTarget || activeRepoUrl, revision: String(rev) })
+                  }
+                  onError={handleError}
+                />
+              ) : (
+                <RepoBrowser
+                  dict={dict}
+                  initialUrl={activeRepoUrl}
+                  onCheckoutUrl={(url) => setModal({ type: "checkout", initialUrl: url })}
+                  onExportUrl={(url) => setModal({ type: "export", source: url })}
+                  onBranchUrl={(url) => setModal({ type: "branchTag", sourceUrl: url })}
+                  onViewLogUrl={(url) => {
+                    setLogTarget(url);
+                    setActiveTab("log");
+                  }}
+                  onNotify={notify}
+                  onError={handleError}
+                />
+              )}
+            </>
+          ) : (
+            <>
+              <div className="tabbar">
+                <div className="tabs-group">
+                  {tabs.map((t) => (
+                    <button
+                      key={t.id}
+                      className={`view-tab ${activeTab === t.id ? "active" : ""}`}
+                      onClick={() => {
+                        if (t.id === "log" && activeWcPath) setLogTarget(activeWcPath);
+                        setActiveTab(t.id);
+                      }}
+                    >
+                      {t.icon}
+                      <span>{t.label}</span>
+                      {t.id === "status" && modifiedCount > 0 && (
+                        <span className="badge-count warn">{modifiedCount}</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {activeTab === "status" && (
+                <StatusView
+                  dict={dict}
+                  entries={statusEntries}
+                  loading={statusLoading}
+                  includeAll={includeAllFiles}
+                  onToggleIncludeAll={() => {
+                    const next = !includeAllFiles;
+                    setIncludeAllFiles(next);
+                    if (activeWcPath) void refreshWc(activeWcPath, false, next);
+                  }}
+                  selectedPaths={selectedPaths}
+                  onSelectPaths={setSelectedPaths}
+                  focusedPath={focusedEntry?.relPath ?? null}
+                  onFocusPath={(entry) => {
+                    setFocusedEntry(entry);
+                    if (activeWcPath) void loadDiffForEntry(activeWcPath, entry);
+                  }}
+                  diff={diff}
+                  imageDiff={imageDiff}
+                  diffLoading={diffLoading}
+                  ignoreWhitespace={ignoreWs}
+                  onToggleIgnoreWhitespace={() => {
+                    const next = !ignoreWs;
+                    setIgnoreWs(next);
+                    if (activeWcPath && focusedEntry) {
+                      void loadDiffForEntry(activeWcPath, focusedEntry, next);
+                    }
+                  }}
+                  pristineOnDemand={activeWcInfo?.storePristine === false}
+                  onRowContextMenu={openStatusContextMenu}
+                  onQuickCommit={async (msg, paths) => {
+                    await handleCommit(paths, msg, false);
+                  }}
+                  onDoubleClickFile={(entry) => {
+                    void api.openInExternalEditor(entry.path);
+                  }}
+                />
+              )}
+
+              {activeTab === "log" && activeWcPath && (
+                <LogView
+                  dict={dict}
+                  target={logTarget || activeWcPath}
+                  repoRoot={activeWcInfo?.repoRoot}
+                  highlightRev={logHighlightRev}
+                  onUpdateToRev={(rev) => void handleUpdate(String(rev))}
+                  onReverseMerge={(rev) => setModal({ type: "merge", initialRevRange: `-${rev}` })}
+                  onBranchFromRev={(rev) =>
+                    activeWcInfo &&
+                    setModal({ type: "branchTag", sourceUrl: activeWcInfo.url, revision: String(rev) })
+                  }
+                  onExportRev={(rev) =>
+                    activeWcInfo &&
+                    setModal({ type: "export", source: activeWcInfo.url, revision: String(rev) })
+                  }
+                  onError={handleError}
+                />
+              )}
+
+              {activeTab === "blame" && (
+                <BlameView
+                  dict={dict}
+                  wcPath={activeWcPath}
+                  initialTarget={blameTarget}
+                  onJumpToRev={(rev) => {
+                    if (activeWcPath) setLogTarget(activeWcPath);
+                    setLogHighlightRev(rev);
+                    setActiveTab("log");
+                  }}
+                  onError={handleError}
+                />
+              )}
+
+              {activeTab === "repo" && (
+                <RepoBrowser
+                  dict={dict}
+                  initialUrl={repoBrowserInitialUrl}
+                  onCheckoutUrl={(url) => setModal({ type: "checkout", initialUrl: url })}
+                  onExportUrl={(url) => setModal({ type: "export", source: url })}
+                  onBranchUrl={(url) => setModal({ type: "branchTag", sourceUrl: url })}
+                  onViewLogUrl={(url) => {
+                    setLogTarget(url);
+                    setActiveTab("log");
+                  }}
+                  onNotify={notify}
+                  onError={handleError}
+                />
+              )}
+
+              {activeTab === "properties" && activeWcPath && (
+                <PropertiesView
+                  dict={dict}
+                  wcPath={activeWcPath}
+                  initialRelPath={propsTarget}
+                  onNotify={notify}
+                  onError={handleError}
+                />
+              )}
+
+              {activeTab === "shelves" && activeWcPath && (
+                <ShelvesView
+                  dict={dict}
+                  wcPath={activeWcPath}
+                  onChanged={() => void refreshWc(activeWcPath, false, includeAllFiles)}
+                  onNotify={notify}
+                  onError={handleError}
+                />
+              )}
+
+              {activeTab === "info" && activeWcPath && (
+                <WcInfoView
+                  dict={dict}
+                  wcPath={activeWcPath}
+                  info={activeWcInfo}
+                  onRefresh={() => void refreshWc(activeWcPath, false, includeAllFiles)}
+                  onOpenUpgrade={() => setModal({ type: "cleanup", tab: "upgrade" })}
+                  onOpenCleanup={() => setModal({ type: "cleanup", tab: "cleanup" })}
+                  onOpenRelocate={() => setModal({ type: "relocate" })}
+                  onOpenCreatePatch={() => setModal({ type: "create-patch" })}
+                  onOpenApplyPatch={() => setModal({ type: "apply-patch" })}
+                  onOpenExport={() => setModal({ type: "export", source: activeWcPath })}
+                  onError={handleError}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      {activityOpen && (
+        <>
+          <div className="splitter-h" onMouseDown={startActivityDrag} />
+          <ActivityDrawer
+            dict={dict}
+            height={activityHeight}
+            events={activityEvents}
+            activeTaskIds={Array.from(activeTasks)}
+            onClear={() => setActivityEvents([])}
+            onCancelTask={(id) => void api.cancelTask(id)}
+            onClose={() => setActivityOpen(false)}
+          />
+        </>
+      )}
+
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextMenu.items}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      {/* Modals */}
+      {modal?.type === "checkout" && (
+        <CheckoutModal
+          dict={dict}
+          svnVersion={svnVersion}
+          initialUrl={modal.initialUrl || activeRepoUrl || ""}
+          defaultStorePristine={config?.settings.defaultStorePristine}
+          defaultCompat={config?.settings.defaultCompatibleVersion}
+          onSubmit={handleCheckout}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === "commit" && (
+        <CommitModal
+          dict={dict}
+          entries={statusEntries}
+          preselected={selectedPaths}
+          recentMessages={config?.recentCommitMessages ?? []}
+          onSubmit={handleCommit}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === "branchTag" && (
+        <BranchTagModal
+          dict={dict}
+          sourceUrl={modal.sourceUrl}
+          revision={modal.revision}
+          onSubmit={handleBranchTag}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === "merge" && activeWcPath && activeWcInfo && (
+        <MergeModal
+          dict={dict}
+          wcPath={activeWcPath}
+          currentUrl={activeWcInfo.url}
+          initialRevRange={modal.initialRevRange}
+          onRun={handleMerge}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {(modal?.type === "switch" || modal?.type === "relocate") && activeWcInfo && (
+        <SwitchRelocateModal
+          dict={dict}
+          mode={modal.type}
+          currentUrl={activeWcInfo.url}
+          repoRoot={activeWcInfo.repoRoot}
+          onSwitch={handleSwitch}
+          onRelocate={handleRelocate}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === "cleanup" && activeWcPath && (
+        <CleanupUpgradeModal
+          dict={dict}
+          wcPath={activeWcPath}
+          initialTab={modal.tab}
+          svnVersion={svnVersion}
+          currentFormat={activeWcInfo?.wcFormat}
+          onCleanup={handleCleanup}
+          onUpgrade={handleUpgrade}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === "conflict" && activeWcPath && (
+        <ConflictModal
+          dict={dict}
+          paths={modal.paths}
+          onResolve={async (accept) => {
+            try {
+              await api.resolve(activeWcPath, modal.paths, accept);
+              await refreshWc(activeWcPath, false, includeAllFiles);
+            } catch (err) {
+              handleError(err);
+            }
+          }}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {(modal?.type === "create-patch" || modal?.type === "apply-patch" || modal?.type === "export") && (
+        <PatchExportModal
+          dict={dict}
+          mode={modal.type}
+          defaultSource={modal.type === "export" ? modal.source || activeWcInfo?.url || activeWcPath || "" : ""}
+          defaultRevision={modal.type === "export" ? modal.revision || "HEAD" : "HEAD"}
+          onCreatePatch={
+            activeWcPath
+              ? async (out) => {
+                  try {
+                    await api.createPatch(activeWcPath, Array.from(selectedPaths), out);
+                    notify(dict.toast.patchSaved, "success");
+                  } catch (err) {
+                    handleError(err);
+                  }
+                }
+              : undefined
+          }
+          onApplyPatch={
+            activeWcPath
+              ? async (patchFile, dryRun) => {
+                  try {
+                    const res = await api.applyPatch(activeWcPath, patchFile, dryRun);
+                    notify(`${dict.toast.patchApplied}: ${res.lines[0] || "OK"}`, "success");
+                    if (!dryRun) await refreshWc(activeWcPath, false, includeAllFiles);
+                  } catch (err) {
+                    handleError(err);
+                  }
+                }
+              : undefined
+          }
+          onExport={async (src, dst, rev, force) => {
+            try {
+              await api.exportCopy(src, dst, rev, force, lastAuthRef.current);
+              notify(dict.toast.exported, "success");
+            } catch (err) {
+              handleError(err);
+            }
+          }}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === "auth" && (
+        <AuthModal
+          dict={dict}
+          mode={modal.mode}
+          realm={modal.realm}
+          sslFailures={modal.sslFailures}
+          message={modal.message}
+          onRetry={modal.retry}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === "settings" && config && (
+        <SettingsModal
+          dict={dict}
+          settings={config.settings}
+          svnVersion={svnVersion}
+          onSave={handleSaveSettings}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {/* Toasts */}
+      <div className="toast-stack">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast-item ${t.kind}`}>
+            {t.kind === "success" ? (
+              <CheckCircle2 size={15} color="#22c55e" style={{ flexShrink: 0, marginTop: 1 }} />
+            ) : t.kind === "error" ? (
+              <XCircle size={15} color="#ef4444" style={{ flexShrink: 0, marginTop: 1 }} />
+            ) : (
+              <Info size={15} color="var(--accent)" style={{ flexShrink: 0, marginTop: 1 }} />
+            )}
+            <span style={{ wordBreak: "break-word" }}>{t.message}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

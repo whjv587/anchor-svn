@@ -1,0 +1,332 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnVersionInfo {
+    pub binary_path: String,
+    pub version: String,
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+    pub supports_1_15: bool,
+    pub supports_store_pristine: bool,
+    pub supports_compatible_version: bool,
+    pub svnadmin_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthOptions {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub trust_server_cert_failures: Option<String>,
+    #[serde(default)]
+    pub no_auth_cache: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WcInfo {
+    pub path: String,
+    pub url: String,
+    pub relative_url: String,
+    pub repo_root: String,
+    pub repo_uuid: String,
+    pub revision: i64,
+    pub node_kind: String,
+    pub last_changed_author: String,
+    pub last_changed_rev: i64,
+    pub last_changed_date: String,
+    pub wc_root: String,
+    pub schedule: String,
+    pub depth: String,
+    pub wc_format: Option<u32>,
+    pub wc_compatible_version: Option<String>,
+    pub store_pristine: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WcDiskStats {
+    pub wc_bytes: u64,
+    pub svn_dir_bytes: u64,
+    pub pristine_bytes: u64,
+    pub pristine_file_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusEntry {
+    pub path: String,
+    pub rel_path: String,
+    pub name: String,
+    pub item_status: String,
+    pub props_status: String,
+    pub revision: Option<i64>,
+    pub commit_rev: Option<i64>,
+    pub commit_author: Option<String>,
+    pub commit_date: Option<String>,
+    pub repo_item_status: Option<String>,
+    pub repo_props_status: Option<String>,
+    pub repo_rev: Option<i64>,
+    pub repo_author: Option<String>,
+    pub lock_owner: Option<String>,
+    pub lock_comment: Option<String>,
+    pub repo_lock_owner: Option<String>,
+    pub tree_conflicted: bool,
+    pub switched: bool,
+    pub copied: bool,
+    pub changelist: Option<String>,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogPath {
+    pub action: String,
+    pub kind: String,
+    pub path: String,
+    pub copyfrom_path: Option<String>,
+    pub copyfrom_rev: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    pub revision: i64,
+    pub author: String,
+    pub date: String,
+    pub message: String,
+    pub paths: Vec<LogPath>,
+    pub merged_revisions: Vec<LogEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoEntry {
+    pub kind: String,
+    pub name: String,
+    pub path: String,
+    pub full_url: String,
+    pub size: Option<u64>,
+    pub commit_rev: i64,
+    pub commit_author: String,
+    pub commit_date: String,
+    pub lock_owner: Option<String>,
+    pub lock_comment: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlameLine {
+    pub line_number: usize,
+    pub revision: Option<i64>,
+    pub author: Option<String>,
+    pub date: Option<String>,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PropertyItem {
+    pub target: String,
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineSegment {
+    pub text: String,
+    pub emphasized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffLine {
+    pub kind: String, // "context" | "add" | "delete" | "meta"
+    pub old_line_no: Option<usize>,
+    pub new_line_no: Option<usize>,
+    pub content: String,
+    pub segments: Vec<InlineSegment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffHunk {
+    pub header: String,
+    pub old_start: usize,
+    pub old_count: usize,
+    pub new_start: usize,
+    pub new_count: usize,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffFile {
+    pub path: String,
+    pub old_header: String,
+    pub new_header: String,
+    pub is_binary: bool,
+    pub is_property_only: bool,
+    pub additions: usize,
+    pub deletions: usize,
+    pub hunks: Vec<DiffHunk>,
+    pub raw_meta: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffResult {
+    pub files: Vec<DiffFile>,
+    pub truncated: bool,
+    pub total_bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageDiffData {
+    pub path: String,
+    pub mime_type: String,
+    pub old_data_uri: Option<String>,
+    pub new_data_uri: Option<String>,
+    pub old_bytes: Option<usize>,
+    pub new_bytes: Option<usize>,
+    pub too_large: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShelfItem {
+    pub id: String,
+    pub name: String,
+    pub wc_path: String,
+    pub created_at: String,
+    pub message: String,
+    pub files: Vec<String>,
+    pub patch_path: String,
+    pub line_additions: usize,
+    pub line_deletions: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckoutOptions {
+    pub url: String,
+    pub target_dir: String,
+    pub revision: Option<String>,
+    pub depth: Option<String>,
+    #[serde(default)]
+    pub ignore_externals: bool,
+    pub store_pristine: Option<bool>,
+    pub compatible_version: Option<String>,
+    pub auth: Option<AuthOptions>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeOptions {
+    pub wc_path: String,
+    pub mode: String, // "range" | "reintegrate" | "two-tree"
+    pub source_url: Option<String>,
+    pub source_rev_range: Option<String>,
+    pub url1: Option<String>,
+    pub rev1: Option<String>,
+    pub url2: Option<String>,
+    pub rev2: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub ignore_ancestry: bool,
+    pub accept: Option<String>,
+    pub auth: Option<AuthOptions>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupOptions {
+    pub wc_path: String,
+    #[serde(default)]
+    pub remove_unversioned: bool,
+    #[serde(default)]
+    pub remove_ignored: bool,
+    #[serde(default)]
+    pub vacuum_pristines: bool,
+    #[serde(default)]
+    pub include_externals: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityEvent {
+    pub task_id: String,
+    pub command: String,
+    pub stream: String, // "meta" | "stdout" | "stderr" | "done"
+    pub line: String,
+    pub exit_code: Option<i32>,
+    pub duration_ms: Option<u64>,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkingCopyBookmark {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub url: Option<String>,
+    pub wc_format: Option<u32>,
+    pub store_pristine: Option<bool>,
+    pub last_opened: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoBookmark {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub svn_binary_path: Option<String>,
+    pub language: String, // "zh" | "en"
+    pub theme: String,    // "system" | "light" | "dark"
+    pub default_store_pristine: Option<bool>,
+    pub default_compatible_version: Option<String>,
+    pub external_editor: Option<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            svn_binary_path: None,
+            language: "zh".to_string(),
+            theme: "system".to_string(),
+            default_store_pristine: None,
+            default_compatible_version: Some("1.15".to_string()),
+            external_editor: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConfig {
+    pub working_copies: Vec<WorkingCopyBookmark>,
+    pub repositories: Vec<RepoBookmark>,
+    pub settings: AppSettings,
+    pub recent_commit_messages: Vec<String>,
+    pub shelves: Vec<ShelfItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandOutputResult {
+    pub stdout: String,
+    pub stderr: String,
+    pub lines: Vec<String>,
+}

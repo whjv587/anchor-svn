@@ -1,0 +1,1212 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use walkdir::WalkDir;
+
+use crate::diff_engine::{count_diff_stats, image_mime_type, parse_unified_diff};
+use crate::error::SvnError;
+use crate::svn::discovery::{discover_svnadmin_sibling, probe_svn_version};
+use crate::svn::models::{
+    AuthOptions, BlameLine, CheckoutOptions, CleanupOptions, CommandOutputResult, DiffResult,
+    ImageDiffData, LogEntry, MergeOptions, PropertyItem, RepoEntry, StatusEntry, SvnVersionInfo,
+    WcDiskStats, WcInfo,
+};
+use crate::svn::runner::SvnRunner;
+use crate::svn::xml_parser::{
+    parse_blame_xml, parse_info_xml, parse_list_xml, parse_log_xml, parse_proplist_xml,
+    parse_status_xml,
+};
+
+const MAX_IMAGE_DIFF_BYTES: usize = 10 * 1024 * 1024;
+
+#[derive(Clone)]
+pub struct SvnClient {
+    pub runner: SvnRunner,
+    pub version_info: SvnVersionInfo,
+}
+
+impl SvnClient {
+    pub fn new(runner: SvnRunner) -> Result<Self, SvnError> {
+        let version_info = probe_svn_version(&runner.binary_path)?;
+        Ok(Self {
+            runner,
+            version_info,
+        })
+    }
+
+    pub fn binary_path(&self) -> &Path {
+        &self.runner.binary_path
+    }
+
+    fn write_temp_message(&self, message: &str) -> Result<PathBuf, SvnError> {
+        let path = std::env::temp_dir().join(format!("anchorsvn_msg_{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&path, message)?;
+        Ok(path)
+    }
+
+    fn resolve_target_path(wc_path: &str, rel_or_abs: &str) -> String {
+        let p = Path::new(rel_or_abs);
+        if p.is_absolute() || rel_or_abs.contains("://") {
+            rel_or_abs.to_string()
+        } else {
+            Path::new(wc_path)
+                .join(rel_or_abs)
+                .to_string_lossy()
+                .to_string()
+        }
+    }
+
+    fn to_output_result(stdout: String, stderr: String) -> CommandOutputResult {
+        let mut lines: Vec<String> = stdout
+            .lines()
+            .map(|l| l.to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if lines.is_empty() && !stderr.trim().is_empty() {
+            lines = stderr
+                .lines()
+                .map(|l| l.to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+        }
+        CommandOutputResult {
+            stdout,
+            stderr,
+            lines,
+        }
+    }
+
+    pub async fn info(
+        &self,
+        target: &str,
+        revision: Option<&str>,
+        auth: Option<&AuthOptions>,
+    ) -> Result<WcInfo, SvnError> {
+        let mut args = vec!["info".to_string(), "--xml".to_string()];
+        if let Some(rev) = revision {
+            let r = rev.trim();
+            if !r.is_empty() {
+                args.push("-r".to_string());
+                args.push(r.to_string());
+            }
+        }
+        args.push(target.to_string());
+
+        let (xml, _) = self.runner.run_text(args, auth, None, None, false).await?;
+        let mut entries = parse_info_xml(&xml)?;
+        entries.pop().ok_or_else(|| SvnError::ParseError {
+            message: format!("No info entry returned for '{}'", target),
+        })
+    }
+
+    pub async fn wc_disk_stats(&self, wc_path: String) -> Result<WcDiskStats, SvnError> {
+        tokio::task::spawn_blocking(move || {
+            let root = PathBuf::from(&wc_path);
+            let svn_dir = root.join(".svn");
+            let pristine_dir = svn_dir.join("pristine");
+
+            let mut wc_bytes: u64 = 0;
+            let mut svn_dir_bytes: u64 = 0;
+            let mut pristine_bytes: u64 = 0;
+            let mut pristine_file_count: usize = 0;
+
+            for entry in WalkDir::new(&root).follow_links(false).into_iter().flatten() {
+                let path = entry.path();
+                if entry.file_type().is_file() {
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    if path.starts_with(&svn_dir) {
+                        svn_dir_bytes += size;
+                        if path.starts_with(&pristine_dir) {
+                            pristine_bytes += size;
+                            pristine_file_count += 1;
+                        }
+                    } else {
+                        wc_bytes += size;
+                    }
+                }
+            }
+
+            Ok(WcDiskStats {
+                wc_bytes,
+                svn_dir_bytes,
+                pristine_bytes,
+                pristine_file_count,
+            })
+        })
+        .await
+        .map_err(|e| SvnError::Io {
+            message: e.to_string(),
+        })?
+    }
+
+    pub async fn status(
+        &self,
+        wc_path: &str,
+        check_updates: bool,
+        include_unversioned: bool,
+        include_all: bool,
+        auth: Option<&AuthOptions>,
+    ) -> Result<Vec<StatusEntry>, SvnError> {
+        let mut args = vec!["status".to_string(), "--xml".to_string()];
+        if check_updates {
+            args.push("-u".to_string());
+        }
+        if include_all {
+            args.push("-v".to_string());
+        }
+        if !include_unversioned {
+            args.push("-q".to_string());
+        }
+        args.push(wc_path.to_string());
+
+        let (xml, _) = self.runner.run_text(args, auth, None, None, false).await?;
+        parse_status_xml(&xml, Path::new(wc_path))
+    }
+
+    pub async fn checkout(
+        &self,
+        options: &CheckoutOptions,
+        task_id: Option<String>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["checkout".to_string()];
+
+        if let Some(rev) = &options.revision {
+            let r = rev.trim();
+            if !r.is_empty() && !r.eq_ignore_ascii_case("HEAD") {
+                args.push("-r".to_string());
+                args.push(r.to_string());
+            }
+        }
+        if let Some(depth) = &options.depth {
+            let d = depth.trim();
+            if !d.is_empty() && d != "infinity" {
+                args.push("--depth".to_string());
+                args.push(d.to_string());
+            }
+        }
+        if options.ignore_externals {
+            args.push("--ignore-externals".to_string());
+        }
+        if self.version_info.supports_store_pristine {
+            if let Some(store) = options.store_pristine {
+                args.push(format!("--store-pristine={}", if store { "yes" } else { "no" }));
+            }
+        }
+        if self.version_info.supports_compatible_version {
+            if let Some(compat) = &options.compatible_version {
+                let c = compat.trim();
+                if !c.is_empty() {
+                    args.push(format!("--compatible-version={}", c));
+                }
+            }
+        }
+
+        args.push(options.url.trim().to_string());
+        args.push(options.target_dir.trim().to_string());
+
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, options.auth.as_ref(), None, task_id, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn update(
+        &self,
+        wc_path: &str,
+        paths: &[String],
+        revision: Option<&str>,
+        depth: Option<&str>,
+        ignore_externals: bool,
+        auth: Option<&AuthOptions>,
+        task_id: Option<String>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["update".to_string()];
+        if let Some(rev) = revision {
+            let r = rev.trim();
+            if !r.is_empty() {
+                args.push("-r".to_string());
+                args.push(r.to_string());
+            }
+        }
+        if let Some(d) = depth {
+            let dt = d.trim();
+            if !dt.is_empty() {
+                args.push("--depth".to_string());
+                args.push(dt.to_string());
+            }
+        }
+        if ignore_externals {
+            args.push("--ignore-externals".to_string());
+        }
+
+        if paths.is_empty() {
+            args.push(wc_path.to_string());
+        } else {
+            for p in paths {
+                args.push(Self::resolve_target_path(wc_path, p));
+            }
+        }
+
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, auth, Some(wc_path), task_id, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn commit(
+        &self,
+        wc_path: &str,
+        paths: &[String],
+        message: &str,
+        keep_locks: bool,
+        changelist: Option<&str>,
+        auth: Option<&AuthOptions>,
+        task_id: Option<String>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let msg_file = self.write_temp_message(message)?;
+        let mut args = vec![
+            "commit".to_string(),
+            "-F".to_string(),
+            msg_file.to_string_lossy().to_string(),
+            "--encoding".to_string(),
+            "UTF-8".to_string(),
+        ];
+        if keep_locks {
+            args.push("--no-unlock".to_string());
+        }
+        if let Some(cl) = changelist {
+            let c = cl.trim();
+            if !c.is_empty() {
+                args.push("--changelist".to_string());
+                args.push(c.to_string());
+            }
+        }
+        if paths.is_empty() {
+            args.push(wc_path.to_string());
+        } else {
+            for p in paths {
+                args.push(Self::resolve_target_path(wc_path, p));
+            }
+        }
+
+        let res = self
+            .runner
+            .run_text(args, auth, Some(wc_path), task_id, true)
+            .await;
+        let _ = std::fs::remove_file(&msg_file);
+        let (stdout, stderr) = res?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn revert(
+        &self,
+        wc_path: &str,
+        paths: &[String],
+        recursive: bool,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["revert".to_string()];
+        if recursive {
+            args.push("-R".to_string());
+        }
+        if paths.is_empty() {
+            args.push(wc_path.to_string());
+        } else {
+            for p in paths {
+                args.push(Self::resolve_target_path(wc_path, p));
+            }
+        }
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, None, Some(wc_path), None, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn add(
+        &self,
+        wc_path: &str,
+        paths: &[String],
+        force: bool,
+        parents: bool,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["add".to_string()];
+        if force {
+            args.push("--force".to_string());
+        }
+        if parents {
+            args.push("--parents".to_string());
+        }
+        for p in paths {
+            args.push(Self::resolve_target_path(wc_path, p));
+        }
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, None, Some(wc_path), None, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn delete(
+        &self,
+        wc_path: &str,
+        paths: &[String],
+        keep_local: bool,
+        force: bool,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["delete".to_string()];
+        if keep_local {
+            args.push("--keep-local".to_string());
+        }
+        if force {
+            args.push("--force".to_string());
+        }
+        for p in paths {
+            args.push(Self::resolve_target_path(wc_path, p));
+        }
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, None, Some(wc_path), None, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn move_path(
+        &self,
+        wc_path: &str,
+        src: &str,
+        dst: &str,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let args = vec![
+            "move".to_string(),
+            "--parents".to_string(),
+            Self::resolve_target_path(wc_path, src),
+            Self::resolve_target_path(wc_path, dst),
+        ];
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, None, Some(wc_path), None, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn copy_path(
+        &self,
+        src: &str,
+        dst: &str,
+        message: &str,
+        revision: Option<&str>,
+        parents: bool,
+        auth: Option<&AuthOptions>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let is_remote_dst = dst.contains("://");
+        let mut msg_file: Option<PathBuf> = None;
+        let mut args = vec!["copy".to_string()];
+        if parents {
+            args.push("--parents".to_string());
+        }
+        if let Some(rev) = revision {
+            let r = rev.trim();
+            if !r.is_empty() {
+                args.push("-r".to_string());
+                args.push(r.to_string());
+            }
+        }
+        if is_remote_dst {
+            let mf = self.write_temp_message(message)?;
+            args.push("-F".to_string());
+            args.push(mf.to_string_lossy().to_string());
+            args.push("--encoding".to_string());
+            args.push("UTF-8".to_string());
+            msg_file = Some(mf);
+        }
+        args.push(src.trim().to_string());
+        args.push(dst.trim().to_string());
+
+        let res = self.runner.run_text(args, auth, None, None, true).await;
+        if let Some(mf) = msg_file {
+            let _ = std::fs::remove_file(mf);
+        }
+        let (stdout, stderr) = res?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn diff_working(
+        &self,
+        wc_path: &str,
+        paths: &[String],
+        ignore_whitespace: bool,
+        auth: Option<&AuthOptions>,
+    ) -> Result<DiffResult, SvnError> {
+        let mut args = vec!["diff".to_string()];
+        if ignore_whitespace {
+            args.push("-x".to_string());
+            args.push("-w".to_string());
+        }
+        if paths.is_empty() {
+            args.push(wc_path.to_string());
+        } else {
+            for p in paths {
+                args.push(Self::resolve_target_path(wc_path, p));
+            }
+        }
+
+        let (stdout, _) = self
+            .runner
+            .run_text(args, auth, Some(wc_path), None, false)
+            .await?;
+        Ok(parse_unified_diff(&stdout))
+    }
+
+    pub async fn diff_revisions(
+        &self,
+        target: &str,
+        rev1: Option<&str>,
+        rev2: Option<&str>,
+        change_rev: Option<i64>,
+        ignore_whitespace: bool,
+        auth: Option<&AuthOptions>,
+    ) -> Result<DiffResult, SvnError> {
+        let mut args = vec!["diff".to_string()];
+        if let Some(c) = change_rev {
+            args.push("-c".to_string());
+            args.push(c.to_string());
+        } else if let (Some(r1), Some(r2)) = (rev1, rev2) {
+            args.push("-r".to_string());
+            args.push(format!("{}:{}", r1.trim(), r2.trim()));
+        }
+        if ignore_whitespace {
+            args.push("-x".to_string());
+            args.push("-w".to_string());
+        }
+        args.push(target.to_string());
+
+        let (stdout, _) = self.runner.run_text(args, auth, None, None, false).await?;
+        Ok(parse_unified_diff(&stdout))
+    }
+
+    pub async fn image_diff(
+        &self,
+        wc_path: &str,
+        rel_path: &str,
+        auth: Option<&AuthOptions>,
+    ) -> Result<Option<ImageDiffData>, SvnError> {
+        let Some(mime) = image_mime_type(rel_path) else {
+            return Ok(None);
+        };
+        let full_path = Path::new(wc_path).join(rel_path);
+
+        let new_bytes_vec = if full_path.is_file() {
+            std::fs::read(&full_path).ok()
+        } else {
+            None
+        };
+
+        let old_bytes_vec = self
+            .runner
+            .run_bytes(
+                vec![
+                    "cat".to_string(),
+                    "-r".to_string(),
+                    "BASE".to_string(),
+                    full_path.to_string_lossy().to_string(),
+                ],
+                auth,
+                Some(wc_path),
+                None,
+                false,
+            )
+            .await
+            .ok()
+            .map(|o| o.stdout);
+
+        let old_len = old_bytes_vec.as_ref().map(|b| b.len());
+        let new_len = new_bytes_vec.as_ref().map(|b| b.len());
+        let too_large = old_len.unwrap_or(0) > MAX_IMAGE_DIFF_BYTES
+            || new_len.unwrap_or(0) > MAX_IMAGE_DIFF_BYTES;
+
+        if too_large {
+            return Ok(Some(ImageDiffData {
+                path: rel_path.to_string(),
+                mime_type: mime.to_string(),
+                old_data_uri: None,
+                new_data_uri: None,
+                old_bytes: old_len,
+                new_bytes: new_len,
+                too_large: true,
+            }));
+        }
+
+        let old_data_uri =
+            old_bytes_vec.map(|b| format!("data:{};base64,{}", mime, BASE64.encode(&b)));
+        let new_data_uri =
+            new_bytes_vec.map(|b| format!("data:{};base64,{}", mime, BASE64.encode(&b)));
+
+        Ok(Some(ImageDiffData {
+            path: rel_path.to_string(),
+            mime_type: mime.to_string(),
+            old_data_uri,
+            new_data_uri,
+            old_bytes: old_len,
+            new_bytes: new_len,
+            too_large: false,
+        }))
+    }
+
+    pub async fn log(
+        &self,
+        target: &str,
+        limit: u32,
+        start_rev: Option<&str>,
+        end_rev: Option<&str>,
+        stop_on_copy: bool,
+        use_merge_history: bool,
+        search: Option<&str>,
+        auth: Option<&AuthOptions>,
+    ) -> Result<Vec<LogEntry>, SvnError> {
+        let mut args = vec![
+            "log".to_string(),
+            "-v".to_string(),
+            "--xml".to_string(),
+            "-l".to_string(),
+            limit.to_string(),
+        ];
+        if stop_on_copy {
+            args.push("--stop-on-copy".to_string());
+        }
+        if use_merge_history {
+            args.push("-g".to_string());
+        }
+        if let (Some(s), Some(e)) = (start_rev, end_rev) {
+            if !s.trim().is_empty() && !e.trim().is_empty() {
+                args.push("-r".to_string());
+                args.push(format!("{}:{}", s.trim(), e.trim()));
+            }
+        }
+        if let Some(q) = search {
+            let qt = q.trim();
+            if !qt.is_empty() {
+                args.push("--search".to_string());
+                args.push(qt.to_string());
+            }
+        }
+        args.push(target.to_string());
+
+        let (xml, _) = self.runner.run_text(args, auth, None, None, false).await?;
+        parse_log_xml(&xml)
+    }
+
+    pub async fn list(
+        &self,
+        url: &str,
+        revision: Option<&str>,
+        auth: Option<&AuthOptions>,
+    ) -> Result<Vec<RepoEntry>, SvnError> {
+        let mut args = vec!["list".to_string(), "--xml".to_string()];
+        if let Some(r) = revision {
+            let rt = r.trim();
+            if !rt.is_empty() && !rt.eq_ignore_ascii_case("HEAD") {
+                args.push("-r".to_string());
+                args.push(rt.to_string());
+            }
+        }
+        args.push(url.to_string());
+
+        let (xml, _) = self.runner.run_text(args, auth, None, None, false).await?;
+        parse_list_xml(&xml, url)
+    }
+
+    pub async fn cat(
+        &self,
+        target: &str,
+        revision: Option<&str>,
+        auth: Option<&AuthOptions>,
+    ) -> Result<String, SvnError> {
+        let mut args = vec!["cat".to_string()];
+        if let Some(r) = revision {
+            let rt = r.trim();
+            if !rt.is_empty() {
+                args.push("-r".to_string());
+                args.push(rt.to_string());
+            }
+        }
+        args.push(target.to_string());
+
+        let (stdout, _) = self.runner.run_text(args, auth, None, None, false).await?;
+        Ok(stdout)
+    }
+
+    pub async fn blame(
+        &self,
+        target: &str,
+        revision: Option<&str>,
+        use_merge_history: bool,
+        auth: Option<&AuthOptions>,
+    ) -> Result<Vec<BlameLine>, SvnError> {
+        let mut blame_args = vec!["blame".to_string(), "--xml".to_string()];
+        if use_merge_history {
+            blame_args.push("-g".to_string());
+        }
+        if let Some(r) = revision {
+            let rt = r.trim();
+            if !rt.is_empty() {
+                blame_args.push("-r".to_string());
+                blame_args.push(rt.to_string());
+            }
+        }
+        blame_args.push(target.to_string());
+
+        let (xml, _) = self
+            .runner
+            .run_text(blame_args, auth, None, None, false)
+            .await?;
+
+        // Read actual content (working file if local path without revision, otherwise svn cat)
+        let content = if revision.is_none()
+            && !target.contains("://")
+            && Path::new(target).is_file()
+        {
+            std::fs::read_to_string(target)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&std::fs::read(target).unwrap_or_default()).to_string())
+        } else {
+            self.cat(target, revision, auth).await.unwrap_or_default()
+        };
+
+        parse_blame_xml(&xml, &content)
+    }
+
+    pub async fn proplist(
+        &self,
+        target: &str,
+        recursive: bool,
+    ) -> Result<Vec<PropertyItem>, SvnError> {
+        let mut args = vec!["proplist".to_string(), "-v".to_string(), "--xml".to_string()];
+        if recursive {
+            args.push("-R".to_string());
+        }
+        args.push(target.to_string());
+        let (xml, _) = self.runner.run_text(args, None, None, None, false).await?;
+        parse_proplist_xml(&xml)
+    }
+
+    pub async fn propset(
+        &self,
+        target: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let args = vec![
+            "propset".to_string(),
+            name.trim().to_string(),
+            value.to_string(),
+            target.to_string(),
+        ];
+        let (stdout, stderr) = self.runner.run_text(args, None, None, None, true).await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn propdel(
+        &self,
+        target: &str,
+        name: &str,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let args = vec![
+            "propdel".to_string(),
+            name.trim().to_string(),
+            target.to_string(),
+        ];
+        let (stdout, stderr) = self.runner.run_text(args, None, None, None, true).await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn add_to_ignore(
+        &self,
+        parent_dir: &str,
+        pattern: &str,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let existing = self
+            .runner
+            .run_text(
+                vec![
+                    "propget".to_string(),
+                    "svn:ignore".to_string(),
+                    parent_dir.to_string(),
+                ],
+                None,
+                None,
+                None,
+                false,
+            )
+            .await
+            .map(|(s, _)| s)
+            .unwrap_or_default();
+
+        let mut lines: Vec<String> = existing
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let trimmed = pattern.trim().to_string();
+        if !lines.iter().any(|l| l == &trimmed) {
+            lines.push(trimmed);
+        }
+        let next_val = format!("{}\n", lines.join("\n"));
+        self.propset(parent_dir, "svn:ignore", &next_val).await
+    }
+
+    pub async fn lock(
+        &self,
+        wc_path: &str,
+        paths: &[String],
+        message: &str,
+        force: bool,
+        auth: Option<&AuthOptions>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["lock".to_string()];
+        if force {
+            args.push("--force".to_string());
+        }
+        if !message.trim().is_empty() {
+            args.push("-m".to_string());
+            args.push(message.trim().to_string());
+        }
+        for p in paths {
+            args.push(Self::resolve_target_path(wc_path, p));
+        }
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, auth, Some(wc_path), None, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn unlock(
+        &self,
+        wc_path: &str,
+        paths: &[String],
+        force: bool,
+        auth: Option<&AuthOptions>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["unlock".to_string()];
+        if force {
+            args.push("--force".to_string());
+        }
+        for p in paths {
+            args.push(Self::resolve_target_path(wc_path, p));
+        }
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, auth, Some(wc_path), None, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn changelist_add(
+        &self,
+        wc_path: &str,
+        name: &str,
+        paths: &[String],
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["changelist".to_string(), name.trim().to_string()];
+        for p in paths {
+            args.push(Self::resolve_target_path(wc_path, p));
+        }
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, None, Some(wc_path), None, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn changelist_remove(
+        &self,
+        wc_path: &str,
+        paths: &[String],
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["changelist".to_string(), "--remove".to_string()];
+        for p in paths {
+            args.push(Self::resolve_target_path(wc_path, p));
+        }
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, None, Some(wc_path), None, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn resolve(
+        &self,
+        wc_path: &str,
+        paths: &[String],
+        accept: &str,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec![
+            "resolve".to_string(),
+            "--accept".to_string(),
+            accept.trim().to_string(),
+        ];
+        if paths.is_empty() {
+            args.push("-R".to_string());
+            args.push(wc_path.to_string());
+        } else {
+            for p in paths {
+                args.push(Self::resolve_target_path(wc_path, p));
+            }
+        }
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, None, Some(wc_path), None, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn switch(
+        &self,
+        wc_path: &str,
+        url: &str,
+        revision: Option<&str>,
+        ignore_ancestry: bool,
+        auth: Option<&AuthOptions>,
+        task_id: Option<String>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["switch".to_string()];
+        if let Some(rev) = revision {
+            let r = rev.trim();
+            if !r.is_empty() && !r.eq_ignore_ascii_case("HEAD") {
+                args.push("-r".to_string());
+                args.push(r.to_string());
+            }
+        }
+        if ignore_ancestry {
+            args.push("--ignore-ancestry".to_string());
+        }
+        args.push(url.trim().to_string());
+        args.push(wc_path.to_string());
+
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, auth, Some(wc_path), task_id, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn relocate(
+        &self,
+        wc_path: &str,
+        from_url: &str,
+        to_url: &str,
+        auth: Option<&AuthOptions>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let args = vec![
+            "relocate".to_string(),
+            from_url.trim().to_string(),
+            to_url.trim().to_string(),
+            wc_path.to_string(),
+        ];
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, auth, Some(wc_path), None, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn merge(
+        &self,
+        options: &MergeOptions,
+        task_id: Option<String>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["merge".to_string()];
+        if options.dry_run {
+            args.push("--dry-run".to_string());
+        }
+        if options.ignore_ancestry {
+            args.push("--ignore-ancestry".to_string());
+        }
+        if let Some(accept) = &options.accept {
+            let a = accept.trim();
+            if !a.is_empty() && a != "postpone" {
+                args.push("--accept".to_string());
+                args.push(a.to_string());
+            }
+        }
+
+        match options.mode.as_str() {
+            "range" => {
+                if let Some(range) = &options.source_rev_range {
+                    let r = range.trim();
+                    if !r.is_empty() {
+                        args.push("-c".to_string());
+                        args.push(r.to_string());
+                    }
+                }
+                if let Some(src) = &options.source_url {
+                    args.push(src.trim().to_string());
+                }
+                args.push(options.wc_path.clone());
+            }
+            "two-tree" => {
+                let u1 = options.url1.as_deref().unwrap_or("").trim();
+                let r1 = options.rev1.as_deref().unwrap_or("HEAD").trim();
+                let u2 = options.url2.as_deref().unwrap_or("").trim();
+                let r2 = options.rev2.as_deref().unwrap_or("HEAD").trim();
+                args.push(format!("{}@{}", u1, r1));
+                args.push(format!("{}@{}", u2, r2));
+                args.push(options.wc_path.clone());
+            }
+            _ => {
+                // "reintegrate" / automatic sync merge
+                if let Some(src) = &options.source_url {
+                    args.push(src.trim().to_string());
+                }
+                args.push(options.wc_path.clone());
+            }
+        }
+
+        let (stdout, stderr) = self
+            .runner
+            .run_text(
+                args,
+                options.auth.as_ref(),
+                Some(&options.wc_path),
+                task_id,
+                true,
+            )
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn cleanup(&self, options: &CleanupOptions) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["cleanup".to_string()];
+        if options.remove_unversioned {
+            args.push("--remove-unversioned".to_string());
+        }
+        if options.remove_ignored {
+            args.push("--remove-ignored".to_string());
+        }
+        if options.vacuum_pristines {
+            args.push("--vacuum-pristines".to_string());
+        }
+        if options.include_externals {
+            args.push("--include-externals".to_string());
+        }
+        args.push(options.wc_path.clone());
+
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, None, Some(&options.wc_path), None, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn upgrade(
+        &self,
+        wc_path: &str,
+        compatible_version: Option<&str>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["upgrade".to_string()];
+        if self.version_info.supports_compatible_version {
+            if let Some(cv) = compatible_version {
+                let c = cv.trim();
+                if !c.is_empty() {
+                    args.push(format!("--compatible-version={}", c));
+                }
+            }
+        }
+        args.push(wc_path.to_string());
+
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, None, Some(wc_path), None, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn export(
+        &self,
+        src: &str,
+        dst: &str,
+        revision: Option<&str>,
+        force: bool,
+        auth: Option<&AuthOptions>,
+        task_id: Option<String>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["export".to_string()];
+        if force {
+            args.push("--force".to_string());
+        }
+        if let Some(r) = revision {
+            let rt = r.trim();
+            if !rt.is_empty() && !rt.eq_ignore_ascii_case("HEAD") {
+                args.push("-r".to_string());
+                args.push(rt.to_string());
+            }
+        }
+        args.push(src.trim().to_string());
+        args.push(dst.trim().to_string());
+
+        let (stdout, stderr) = self.runner.run_text(args, auth, None, task_id, true).await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn raw_diff_text(&self, wc_path: &str, paths: &[String]) -> Result<String, SvnError> {
+        let mut args = vec!["diff".to_string()];
+        if paths.is_empty() {
+            args.push(".".to_string());
+        } else {
+            for p in paths {
+                args.push(p.clone());
+            }
+        }
+        let (stdout, _) = self
+            .runner
+            .run_text(args, None, Some(wc_path), None, false)
+            .await?;
+        Ok(stdout)
+    }
+
+    pub async fn create_patch(
+        &self,
+        wc_path: &str,
+        paths: &[String],
+        output_file: &str,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let patch = self.raw_diff_text(wc_path, paths).await?;
+        std::fs::write(output_file, &patch)?;
+        let (adds, dels) = count_diff_stats(&patch);
+        Ok(Self::to_output_result(
+            format!("Saved patch to {} (+{} / -{})", output_file, adds, dels),
+            String::new(),
+        ))
+    }
+
+    pub async fn apply_patch(
+        &self,
+        wc_path: &str,
+        patch_file: &str,
+        dry_run: bool,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mut args = vec!["patch".to_string()];
+        if dry_run {
+            args.push("--dry-run".to_string());
+        }
+        args.push(patch_file.to_string());
+        args.push(wc_path.to_string());
+
+        let (stdout, stderr) = self
+            .runner
+            .run_text(args, None, Some(wc_path), None, true)
+            .await?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn remote_mkdir(
+        &self,
+        url: &str,
+        message: &str,
+        parents: bool,
+        auth: Option<&AuthOptions>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mf = self.write_temp_message(message)?;
+        let mut args = vec!["mkdir".to_string()];
+        if parents {
+            args.push("--parents".to_string());
+        }
+        args.push("-F".to_string());
+        args.push(mf.to_string_lossy().to_string());
+        args.push("--encoding".to_string());
+        args.push("UTF-8".to_string());
+        args.push(url.trim().to_string());
+
+        let res = self.runner.run_text(args, auth, None, None, true).await;
+        let _ = std::fs::remove_file(&mf);
+        let (stdout, stderr) = res?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn remote_delete(
+        &self,
+        url: &str,
+        message: &str,
+        auth: Option<&AuthOptions>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mf = self.write_temp_message(message)?;
+        let args = vec![
+            "delete".to_string(),
+            "-F".to_string(),
+            mf.to_string_lossy().to_string(),
+            "--encoding".to_string(),
+            "UTF-8".to_string(),
+            url.trim().to_string(),
+        ];
+        let res = self.runner.run_text(args, auth, None, None, true).await;
+        let _ = std::fs::remove_file(&mf);
+        let (stdout, stderr) = res?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn remote_move(
+        &self,
+        src_url: &str,
+        dst_url: &str,
+        message: &str,
+        auth: Option<&AuthOptions>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let mf = self.write_temp_message(message)?;
+        let args = vec![
+            "move".to_string(),
+            "--parents".to_string(),
+            "-F".to_string(),
+            mf.to_string_lossy().to_string(),
+            "--encoding".to_string(),
+            "UTF-8".to_string(),
+            src_url.trim().to_string(),
+            dst_url.trim().to_string(),
+        ];
+        let res = self.runner.run_text(args, auth, None, None, true).await;
+        let _ = std::fs::remove_file(&mf);
+        let (stdout, stderr) = res?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub fn create_local_repo(&self, path: &str) -> Result<String, SvnError> {
+        let svnadmin = discover_svnadmin_sibling(self.binary_path()).ok_or_else(|| {
+            SvnError::BinaryNotFound {
+                searched: vec!["svnadmin (sibling of svn)".to_string()],
+            }
+        })?;
+
+        let target = PathBuf::from(path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let mut cmd = Command::new(&svnadmin);
+        cmd.args(["create", path]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+
+        let output = cmd.output()?;
+        if !output.status.success() {
+            return Err(SvnError::CommandFailed {
+                code: output.status.code(),
+                stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+                command: format!("svnadmin create {}", path),
+            });
+        }
+
+        let canon = target.canonicalize().unwrap_or(target);
+        let url_path = canon.to_string_lossy().replace('\\', "/");
+        let file_url = if url_path.starts_with('/') {
+            format!("file://{}", url_path)
+        } else {
+            format!("file:///{}", url_path)
+        };
+        Ok(file_url)
+    }
+}
