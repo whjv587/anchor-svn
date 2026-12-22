@@ -17,6 +17,14 @@ pub fn bundled_svn_path() -> Option<PathBuf> {
     {
         if let Some(contents) = parent.parent() {
             let res = contents.join("Resources");
+            let arch_dir = if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else if cfg!(target_arch = "x86_64") {
+                "x86_64"
+            } else {
+                std::env::consts::ARCH
+            };
+            candidates.push(res.join("svn").join(arch_dir).join("bin").join("svn"));
             candidates.push(res.join("svn").join("bin").join("svn"));
             candidates.push(res.join("bin").join("svn"));
         }
@@ -37,12 +45,19 @@ pub fn bundled_svn_path() -> Option<PathBuf> {
 }
 
 pub fn bundled_ssl_cert_path(svn_path: &Path) -> Option<PathBuf> {
-    // Matches <root>/bin/svn -> <root>/etc/ssl/cert.pem (e.g. Contents/Resources/svn/etc/ssl/cert.pem)
+    // Check both single-arch (<root>/bin/svn -> <root>/etc/ssl/cert.pem)
+    // and per-arch universal (<root>/<arch>/bin/svn -> <root>/etc/ssl/cert.pem).
     if let Some(bin_dir) = svn_path.parent() {
-        if let Some(root) = bin_dir.parent() {
-            let cert = root.join("etc").join("ssl").join("cert.pem");
-            if cert.is_file() {
-                return Some(cert);
+        if let Some(parent) = bin_dir.parent() {
+            let single_arch_cert = parent.join("etc").join("ssl").join("cert.pem");
+            if single_arch_cert.is_file() {
+                return Some(single_arch_cert);
+            }
+            if let Some(root) = parent.parent() {
+                let multi_arch_cert = root.join("etc").join("ssl").join("cert.pem");
+                if multi_arch_cert.is_file() {
+                    return Some(multi_arch_cert);
+                }
             }
         }
     }
@@ -189,6 +204,14 @@ pub fn probe_svn_version(svn_path: &Path, source: &str) -> Result<SvnVersionInfo
     {
         cmd.env("LC_ALL", "en_US.UTF-8");
         cmd.env("LANG", "en_US.UTF-8");
+        cmd.env("LANGUAGE", "C");
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if std::env::var_os("SASL_PATH").is_none() && Path::new("/usr/lib/sasl2").is_dir() {
+            cmd.env("SASL_PATH", "/usr/lib/sasl2");
+        }
     }
     #[cfg(target_os = "windows")]
     {
@@ -488,5 +511,19 @@ The following repository access (RA) modules are available:
             }
             other => panic!("Expected BinaryNotFound, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn resolves_shared_cert_in_per_arch_layout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svn_bin = tmp.path().join("svn").join("x86_64").join("bin").join("svn");
+        let cert = tmp.path().join("svn").join("etc").join("ssl").join("cert.pem");
+        std::fs::create_dir_all(svn_bin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(cert.parent().unwrap()).unwrap();
+        std::fs::write(&svn_bin, b"dummy").unwrap();
+        std::fs::write(&cert, b"dummy-cert").unwrap();
+
+        let resolved = bundled_ssl_cert_path(&svn_bin);
+        assert_eq!(resolved.as_deref(), Some(cert.as_path()));
     }
 }

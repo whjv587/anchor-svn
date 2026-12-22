@@ -158,6 +158,14 @@ impl SvnRunner {
         {
             cmd.env("LC_ALL", "en_US.UTF-8");
             cmd.env("LANG", "en_US.UTF-8");
+            cmd.env("LANGUAGE", "C");
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            if std::env::var_os("SASL_PATH").is_none() && std::path::Path::new("/usr/lib/sasl2").is_dir() {
+                cmd.env("SASL_PATH", "/usr/lib/sasl2");
+            }
         }
 
         if std::env::var_os("SSL_CERT_FILE").is_none() {

@@ -16,9 +16,12 @@
 - **主流 SVN 全功能工作流**：
   - 检出、更新、检查远程更新（`-u`）、提交（UTF-8 多行中文）、还原、增删改名、分支/标签、合并（含 **Dry-Run 试运行预览**）、切换/重定位、冲突解决、锁定/解锁、变更集、属性与 `svn:ignore`、逐行追溯（Blame）、仓库浏览器、补丁生成与应用、本地补丁暂存架（Shelves）。
 
-## 下载与安装（macOS Apple Silicon）
+## 下载与安装（macOS）
 
-前往 **[GitHub Releases](https://github.com/whjv587/anchor-svn/releases)** 下载最新版 `AnchorSVN_0.2.0_aarch64.dmg`（及对应 `SHA256SUMS.txt`）。
+前往 **[GitHub Releases](https://github.com/whjv587/anchor-svn/releases)** 下载对应安装包（及 `SHA256SUMS.txt`）：
+
+- **`AnchorSVN_0.2.0_aarch64.dmg`**：Apple Silicon（M1 / M2 / M3 / M4）轻量版，内置 `arm64` SVN 1.15.0。
+- **`AnchorSVN_0.2.0_universal.dmg`**：Apple Silicon + Intel 通用版，内置 `arm64` 与 `x86_64` 双架构 SVN 1.15.0。
 
 1. 双击挂载 `.dmg`，将 `AnchorSVN.app` 拖入 `/Applications` 即可直接使用（**无需额外安装 SVN CLI**）。
 2. **未签名应用首次打开提示**：若 macOS Gatekeeper 拦截，在终端执行：
@@ -32,8 +35,11 @@
 # 运行 Rust 单元测试与 SVN 1.15 端到端集成测试
 cd src-tauri && cargo test
 
-# 构建内置自包含 SVN 1.15 的 macOS .app 与 .dmg 安装包
+# 构建 Apple Silicon 版 macOS .app 与 .dmg
 ./scripts/build-macos.sh
+
+# 构建 Universal（arm64 + x86_64）通用版 .app 与 .dmg
+SVN_X86_64_BIN=/path/to/x86_64/bin/svn ./scripts/build-macos.sh --universal
 ```
 
 > 若后续需要 Windows 安装包，可通过 `.github/workflows/release.yml` 手动触发（`workflow_dispatch`）构建。
