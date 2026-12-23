@@ -4,6 +4,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   Archive,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   FileCode2,
   FileDiff,
   FolderOpen,
@@ -702,55 +704,232 @@ export default function App() {
     void handleSaveSettings({ ...config.settings, theme: next });
   };
 
+  const copyText = async (text: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error("Clipboard API unavailable");
+      }
+      notify(dict.common.copied, "info");
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        if (!ok) throw new Error("Copy failed");
+        notify(dict.common.copied, "info");
+      } catch (err) {
+        handleError(err);
+      }
+    }
+  };
+
   const openStatusContextMenu = (e: React.MouseEvent, entry: StatusEntry) => {
     e.preventDefault();
+    e.stopPropagation();
     if (!activeWcPath) return;
 
+    const wcPath = activeWcPath;
     const targets = selectedPaths.has(entry.relPath)
       ? Array.from(selectedPaths)
       : [entry.relPath];
+    const targetEntries = targets.map(
+      (p) => statusEntries.find((x) => x.relPath === p) ?? entry
+    );
+
     const isUnversioned = entry.itemStatus === "unversioned";
-    const isConflicted = entry.itemStatus === "conflicted" || entry.propsStatus === "conflicted" || entry.treeConflicted;
+    const isIgnored = entry.itemStatus === "ignored";
+    const isMissing = entry.itemStatus === "missing";
+    const isDeleted = entry.itemStatus === "deleted";
+    const isAdded = entry.itemStatus === "added";
     const isLocked = Boolean(entry.lockOwner);
+    const fileExistsLocally = !isDeleted && !isMissing;
+
+    const canDiff = !entry.isDir && !isUnversioned && !isIgnored;
+    const commitableTargets = targetEntries
+      .filter((se) => isCommitableStatus(se.itemStatus, se.propsStatus))
+      .map((se) => se.relPath);
+    const revertableTargets = targetEntries
+      .filter(
+        (se) =>
+          se.itemStatus !== "unversioned" &&
+          se.itemStatus !== "ignored" &&
+          isModifiedLike(se.itemStatus, se.propsStatus, se.treeConflicted)
+      )
+      .map((se) => se.relPath);
+    const conflictedTargets = targetEntries
+      .filter(
+        (se) =>
+          se.itemStatus === "conflicted" ||
+          se.propsStatus === "conflicted" ||
+          se.treeConflicted
+      )
+      .map((se) => se.relPath);
+    const unversionedTargets = targetEntries
+      .filter((se) => se.itemStatus === "unversioned")
+      .map((se) => se.relPath);
+    const deletableTrackedTargets = targetEntries
+      .filter(
+        (se) =>
+          se.itemStatus !== "unversioned" &&
+          se.itemStatus !== "ignored" &&
+          se.itemStatus !== "deleted"
+      )
+      .map((se) => se.relPath);
+    const keepLocalDeletableTargets = targetEntries
+      .filter(
+        (se) =>
+          se.itemStatus !== "unversioned" &&
+          se.itemStatus !== "ignored" &&
+          se.itemStatus !== "deleted" &&
+          se.itemStatus !== "missing"
+      )
+      .map((se) => se.relPath);
+    const changelistableTargets = targetEntries
+      .filter(
+        (se) =>
+          !se.isDir &&
+          se.itemStatus !== "unversioned" &&
+          se.itemStatus !== "ignored"
+      )
+      .map((se) => se.relPath);
+    const inChangelistTargets = targetEntries
+      .filter((se) => Boolean(se.changelist))
+      .map((se) => se.relPath);
+    const lockableTargets = targetEntries
+      .filter(
+        (se) =>
+          !se.isDir &&
+          se.itemStatus !== "unversioned" &&
+          se.itemStatus !== "ignored" &&
+          se.itemStatus !== "added" &&
+          se.itemStatus !== "deleted" &&
+          se.itemStatus !== "missing"
+      )
+      .map((se) => se.relPath);
+
+    const canRename =
+      targets.length === 1 && !isUnversioned && !isIgnored && !isMissing && !isDeleted;
+    const canLockOrUnlock =
+      !entry.isDir &&
+      !isUnversioned &&
+      !isIgnored &&
+      !isAdded &&
+      !isDeleted &&
+      !isMissing &&
+      lockableTargets.length > 0;
+    const canViewLog = !isUnversioned && !isIgnored && !isAdded;
+    const canViewBlame =
+      !entry.isDir && !isUnversioned && !isIgnored && !isAdded && !isDeleted && !isMissing;
+    const canViewProps = !isUnversioned && !isIgnored;
+
+    const revealPath = fileExistsLocally
+      ? entry.path
+      : (() => {
+          const dirRel = parentDir(entry.relPath);
+          return dirRel ? joinPath(wcPath, dirRel) : wcPath;
+        })();
 
     const items: ContextMenuItem[] = [
+      // Group 1: Inspect & Open
+      ...(canDiff
+        ? [
+            {
+              id: "diff",
+              label: dict.status.ctxDiff,
+              icon: <FileDiff size={13} />,
+              onClick: () => {
+                setFocusedEntry(entry);
+                void loadDiffForEntry(wcPath, entry);
+              },
+            },
+          ]
+        : []),
+      ...(fileExistsLocally
+        ? [
+            {
+              id: "open-file",
+              label: dict.status.ctxOpenFile,
+              icon: <ExternalLink size={13} />,
+              onClick: () => {
+                void api.openInExternalEditor(entry.path).catch(handleError);
+              },
+            },
+          ]
+        : []),
       {
-        id: "commit",
-        label: dict.status.ctxCommit,
-        icon: <FileDiff size={13} />,
-        disabled: !targets.some((p) => {
-          const se = statusEntries.find((x) => x.relPath === p);
-          return se ? isCommitableStatus(se.itemStatus, se.propsStatus) : false;
-        }),
+        id: "reveal",
+        label: dict.common.revealInFinder,
+        icon: <FolderOpen size={13} />,
         onClick: () => {
-          setSelectedPaths(new Set(targets));
-          setModal({ type: "commit" });
+          void api.revealInFileManager(revealPath).catch(handleError);
         },
       },
-      {
-        id: "revert",
-        label: dict.status.ctxRevert,
-        icon: <RotateCcw size={13} />,
-        disabled: isUnversioned,
-        onClick: async () => {
-          const ok = await confirmDialog({
-            title: dict.status.ctxRevert,
-            message: fmt(dict.status.confirmRevert, { count: targets.length }),
-            confirmLabel: dict.common.confirm,
-            danger: true,
-          });
-          if (!ok) return;
-          try {
-            await api.revert(activeWcPath, targets, true);
-            notify(dict.toast.reverted, "success");
-            await refreshWc(activeWcPath, false, includeAllFiles);
-          } catch (err) {
-            handleError(err);
-          }
-        },
-      },
-      { id: "s1", label: "", separator: true },
-      ...(isUnversioned
+
+      { id: "s-core", label: "", separator: true },
+
+      // Group 2: Conflict, Commit, Revert
+      ...(conflictedTargets.length > 0
+        ? [
+            {
+              id: "resolve",
+              label: dict.status.ctxResolve,
+              icon: <ShieldAlert size={13} />,
+              onClick: () => setModal({ type: "conflict", paths: conflictedTargets }),
+            },
+          ]
+        : []),
+      ...(commitableTargets.length > 0
+        ? [
+            {
+              id: "commit",
+              label: dict.status.ctxCommit,
+              icon: <CheckCircle2 size={13} />,
+              onClick: () => {
+                setSelectedPaths(new Set(commitableTargets));
+                setModal({ type: "commit" });
+              },
+            },
+          ]
+        : []),
+      ...(revertableTargets.length > 0
+        ? [
+            {
+              id: "revert",
+              label: dict.status.ctxRevert,
+              icon: <RotateCcw size={13} />,
+              danger: true,
+              onClick: async () => {
+                const ok = await confirmDialog({
+                  title: dict.status.ctxRevert,
+                  message: fmt(dict.status.confirmRevert, { count: revertableTargets.length }),
+                  confirmLabel: dict.common.confirm,
+                  danger: true,
+                });
+                if (!ok) return;
+                try {
+                  await api.revert(wcPath, revertableTargets, true);
+                  notify(dict.toast.reverted, "success");
+                  await refreshWc(wcPath, false, includeAllFiles);
+                } catch (err) {
+                  handleError(err);
+                }
+              },
+            },
+          ]
+        : []),
+
+      { id: "s-fs", label: "", separator: true },
+
+      // Group 3: Track / Ignore / Rename / Delete
+      ...(unversionedTargets.length > 0
         ? [
             {
               id: "add",
@@ -758,8 +937,8 @@ export default function App() {
               icon: <Plus size={13} />,
               onClick: async () => {
                 try {
-                  await api.add(activeWcPath, targets, false, true);
-                  await refreshWc(activeWcPath, false, includeAllFiles);
+                  await api.add(wcPath, unversionedTargets, false, true);
+                  await refreshWc(wcPath, false, includeAllFiles);
                 } catch (err) {
                   handleError(err);
                 }
@@ -771,10 +950,16 @@ export default function App() {
               icon: <SlidersHorizontal size={13} />,
               onClick: async () => {
                 try {
-                  const dirRel = parentDir(entry.relPath);
-                  const dirFull = dirRel ? joinPath(activeWcPath, dirRel) : activeWcPath;
-                  await api.addToIgnore(dirFull, entry.name);
-                  await refreshWc(activeWcPath, false, includeAllFiles);
+                  for (const rel of unversionedTargets) {
+                    const dirRel = parentDir(rel);
+                    const dirFull = dirRel ? joinPath(wcPath, dirRel) : wcPath;
+                    const pattern = baseName(rel);
+                    if (pattern) {
+                      await api.addToIgnore(dirFull, pattern);
+                    }
+                  }
+                  notify(dict.status.ctxIgnoreDone, "success");
+                  await refreshWc(wcPath, false, includeAllFiles);
                 } catch (err) {
                   handleError(err);
                 }
@@ -782,155 +967,123 @@ export default function App() {
             },
           ]
         : []),
-      ...(isConflicted
+      ...(canRename
         ? [
             {
-              id: "resolve",
-              label: dict.status.ctxResolve,
-              icon: <ShieldAlert size={13} />,
-              onClick: () => setModal({ type: "conflict", paths: targets }),
+              id: "rename",
+              label: dict.status.ctxRename,
+              icon: <GitBranch size={13} />,
+              onClick: async () => {
+                const res = await promptDialog({
+                  title: dict.status.ctxRename,
+                  fields: [
+                    {
+                      key: "dst",
+                      label: dict.status.renamePrompt,
+                      defaultValue: entry.relPath,
+                      required: true,
+                      monospace: true,
+                    },
+                  ],
+                });
+                const dst = res?.dst?.trim();
+                if (!dst || dst === entry.relPath) return;
+                try {
+                  await api.move(wcPath, entry.relPath, dst);
+                  await refreshWc(wcPath, false, includeAllFiles);
+                } catch (err) {
+                  handleError(err);
+                }
+              },
             },
           ]
         : []),
-      {
-        id: "rename",
-        label: dict.status.ctxRename,
-        icon: <GitBranch size={13} />,
-        disabled: isUnversioned || targets.length !== 1,
-        onClick: async () => {
-          const res = await promptDialog({
-            title: dict.status.ctxRename,
-            fields: [
-              {
-                key: "dst",
-                label: dict.status.renamePrompt,
-                defaultValue: entry.relPath,
-                required: true,
-                monospace: true,
+      ...(deletableTrackedTargets.length > 0
+        ? [
+            {
+              id: "delete",
+              label: dict.status.ctxDelete,
+              icon: <Trash2 size={13} />,
+              danger: true,
+              onClick: async () => {
+                const ok = await confirmDialog({
+                  title: dict.status.ctxDelete,
+                  message: fmt(dict.status.confirmDelete, { count: deletableTrackedTargets.length }),
+                  confirmLabel: dict.common.delete,
+                  danger: true,
+                });
+                if (!ok) return;
+                try {
+                  await api.delete(wcPath, deletableTrackedTargets, false, false);
+                  await refreshWc(wcPath, false, includeAllFiles);
+                } catch (err) {
+                  handleError(err);
+                }
               },
-            ],
-          });
-          const dst = res?.dst?.trim();
-          if (!dst || dst === entry.relPath) return;
-          try {
-            await api.move(activeWcPath, entry.relPath, dst);
-            await refreshWc(activeWcPath, false, includeAllFiles);
-          } catch (err) {
-            handleError(err);
-          }
-        },
-      },
-      {
-        id: "delete",
-        label: dict.status.ctxDelete,
-        icon: <Trash2 size={13} />,
-        danger: true,
-        onClick: async () => {
-          const ok = await confirmDialog({
-            title: dict.status.ctxDelete,
-            message: fmt(dict.status.confirmDelete, { count: targets.length }),
-            confirmLabel: dict.common.delete,
-            danger: true,
-          });
-          if (!ok) return;
-          try {
-            await api.delete(activeWcPath, targets, false, false);
-            await refreshWc(activeWcPath, false, includeAllFiles);
-          } catch (err) {
-            handleError(err);
-          }
-        },
-      },
-      {
-        id: "delete-keep",
-        label: dict.status.ctxDeleteKeepLocal,
-        icon: <Trash2 size={13} />,
-        disabled: isUnversioned,
-        onClick: async () => {
-          try {
-            await api.delete(activeWcPath, targets, true, false);
-            await refreshWc(activeWcPath, false, includeAllFiles);
-          } catch (err) {
-            handleError(err);
-          }
-        },
-      },
-      { id: "s2", label: "", separator: true },
-      isLocked
-        ? {
-            id: "unlock",
-            label: dict.status.ctxUnlock,
-            icon: <Unlock size={13} />,
-            onClick: async () => {
-              try {
-                await api.unlock(activeWcPath, targets, false);
-                await refreshWc(activeWcPath, false, includeAllFiles);
-              } catch (err) {
-                handleError(err);
-              }
             },
-          }
-        : {
-            id: "lock",
-            label: dict.status.ctxLock,
-            icon: <Lock size={13} />,
-            disabled: isUnversioned,
-            onClick: async () => {
-              const res = await promptDialog({
-                title: dict.status.ctxLock,
-                fields: [
-                  {
-                    key: "msg",
-                    label: dict.status.lockPrompt,
-                    defaultValue: "",
-                  },
-                ],
-              });
-              if (!res) return;
-              try {
-                await api.lock(activeWcPath, targets, res.msg ?? "", false);
-                await refreshWc(activeWcPath, false, includeAllFiles);
-              } catch (err) {
-                handleError(err);
-              }
-            },
-          },
-      {
-        id: "cl-add",
-        label: dict.status.ctxChangelist,
-        icon: <Archive size={13} />,
-        disabled: isUnversioned,
-        onClick: async () => {
-          const res = await promptDialog({
-            title: dict.status.ctxChangelist,
-            fields: [
-              {
-                key: "name",
-                label: dict.status.changelistPrompt,
-                defaultValue: entry.changelist || "wip",
-                required: true,
+          ]
+        : []),
+      ...(keepLocalDeletableTargets.length > 0
+        ? [
+            {
+              id: "delete-keep",
+              label: dict.status.ctxDeleteKeepLocal,
+              icon: <Trash2 size={13} />,
+              onClick: async () => {
+                try {
+                  await api.delete(wcPath, keepLocalDeletableTargets, true, false);
+                  await refreshWc(wcPath, false, includeAllFiles);
+                } catch (err) {
+                  handleError(err);
+                }
               },
-            ],
-          });
-          const name = res?.name?.trim();
-          if (!name) return;
-          try {
-            await api.changelistAdd(activeWcPath, name, targets);
-            await refreshWc(activeWcPath, false, includeAllFiles);
-          } catch (err) {
-            handleError(err);
-          }
-        },
-      },
-      ...(entry.changelist
+            },
+          ]
+        : []),
+
+      { id: "s-cl", label: "", separator: true },
+
+      // Group 4: Changelist & Lock
+      ...(changelistableTargets.length > 0
+        ? [
+            {
+              id: "cl-add",
+              label: dict.status.ctxChangelist,
+              icon: <Archive size={13} />,
+              onClick: async () => {
+                const res = await promptDialog({
+                  title: dict.status.ctxChangelist,
+                  fields: [
+                    {
+                      key: "name",
+                      label: dict.status.changelistPrompt,
+                      defaultValue: entry.changelist || "wip",
+                      required: true,
+                    },
+                  ],
+                });
+                const name = res?.name?.trim();
+                if (!name) return;
+                try {
+                  await api.changelistAdd(wcPath, name, changelistableTargets);
+                  await refreshWc(wcPath, false, includeAllFiles);
+                } catch (err) {
+                  handleError(err);
+                }
+              },
+            },
+          ]
+        : []),
+      ...(inChangelistTargets.length > 0
         ? [
             {
               id: "cl-rm",
               label: dict.status.ctxRemoveChangelist,
+              icon: <XCircle size={13} />,
               onClick: async () => {
                 try {
-                  await api.changelistRemove(activeWcPath, targets);
-                  await refreshWc(activeWcPath, false, includeAllFiles);
+                  await api.changelistRemove(wcPath, inChangelistTargets);
+                  await refreshWc(wcPath, false, includeAllFiles);
                 } catch (err) {
                   handleError(err);
                 }
@@ -938,49 +1091,111 @@ export default function App() {
             },
           ]
         : []),
-      { id: "s3", label: "", separator: true },
+      ...(canLockOrUnlock
+        ? [
+            isLocked
+              ? {
+                  id: "unlock",
+                  label: dict.status.ctxUnlock,
+                  icon: <Unlock size={13} />,
+                  onClick: async () => {
+                    try {
+                      await api.unlock(wcPath, lockableTargets, false);
+                      await refreshWc(wcPath, false, includeAllFiles);
+                    } catch (err) {
+                      handleError(err);
+                    }
+                  },
+                }
+              : {
+                  id: "lock",
+                  label: dict.status.ctxLock,
+                  icon: <Lock size={13} />,
+                  onClick: async () => {
+                    const res = await promptDialog({
+                      title: dict.status.ctxLock,
+                      fields: [
+                        {
+                          key: "msg",
+                          label: dict.status.lockPrompt,
+                          defaultValue: "",
+                        },
+                      ],
+                    });
+                    if (!res) return;
+                    try {
+                      await api.lock(wcPath, lockableTargets, res.msg ?? "", false);
+                      await refreshWc(wcPath, false, includeAllFiles);
+                    } catch (err) {
+                      handleError(err);
+                    }
+                  },
+                },
+          ]
+        : []),
+
+      { id: "s-inspect", label: "", separator: true },
+
+      // Group 5: History, Blame, Properties
+      ...(canViewLog
+        ? [
+            {
+              id: "log",
+              label: dict.status.ctxLog,
+              icon: <History size={13} />,
+              onClick: () => {
+                setLogTarget(joinPath(wcPath, entry.relPath));
+                setLogHighlightRev(null);
+                setActiveTab("log");
+              },
+            },
+          ]
+        : []),
+      ...(canViewBlame
+        ? [
+            {
+              id: "blame",
+              label: dict.status.ctxBlame,
+              icon: <FileCode2 size={13} />,
+              onClick: () => {
+                setBlameTarget(entry.relPath);
+                setActiveTab("blame");
+              },
+            },
+          ]
+        : []),
+      ...(canViewProps
+        ? [
+            {
+              id: "props",
+              label: dict.status.ctxProps,
+              icon: <SlidersHorizontal size={13} />,
+              onClick: () => {
+                setPropsTarget(entry.relPath);
+                setActiveTab("properties");
+              },
+            },
+          ]
+        : []),
+
+      { id: "s-copy", label: "", separator: true },
+
+      // Group 6: Copy paths
       {
-        id: "log",
-        label: dict.status.ctxLog,
-        icon: <History size={13} />,
+        id: "copy-rel",
+        label: dict.status.ctxCopyRelPath,
+        icon: <Copy size={13} />,
         onClick: () => {
-          setLogTarget(joinPath(activeWcPath, entry.relPath));
-          setLogHighlightRev(null);
-          setActiveTab("log");
+          void copyText(targets.join("\n"));
         },
       },
       {
-        id: "blame",
-        label: dict.status.ctxBlame,
-        icon: <FileCode2 size={13} />,
-        disabled: entry.isDir || isUnversioned,
+        id: "copy-full",
+        label: dict.status.ctxCopyFullPath,
+        icon: <Copy size={13} />,
         onClick: () => {
-          setBlameTarget(entry.relPath);
-          setActiveTab("blame");
+          void copyText(targets.map((p) => joinPath(wcPath, p)).join("\n"));
         },
-      },
-      {
-        id: "props",
-        label: dict.status.ctxProps,
-        icon: <SlidersHorizontal size={13} />,
-        disabled: isUnversioned,
-        onClick: () => {
-          setPropsTarget(entry.relPath);
-          setActiveTab("properties");
-        },
-      },
-      { id: "s4", label: "", separator: true },
-      {
-        id: "reveal",
-        label: dict.common.revealInFinder,
-        icon: <FolderOpen size={13} />,
-        onClick: () => void api.revealInFileManager(entry.path),
-      },
-      {
-        id: "editor",
-        label: dict.common.openInEditor,
-        icon: <FileCode2 size={13} />,
-        onClick: () => void api.openInExternalEditor(entry.path),
       },
     ];
 
@@ -1069,6 +1284,7 @@ export default function App() {
 
   const openWcContextMenu = (e: React.MouseEvent, wc: WorkingCopyBookmark) => {
     e.preventDefault();
+    e.stopPropagation();
     setContextMenu({
       x: e.clientX,
       y: e.clientY,
@@ -1077,13 +1293,13 @@ export default function App() {
           id: "reveal",
           label: dict.common.revealInFinder,
           icon: <FolderOpen size={13} />,
-          onClick: () => void api.revealInFileManager(wc.path),
+          onClick: () => void api.revealInFileManager(wc.path).catch(handleError),
         },
         {
           id: "terminal",
           label: dict.common.openInTerminal,
           icon: <Terminal size={13} />,
-          onClick: () => void api.openInTerminal(wc.path),
+          onClick: () => void api.openInTerminal(wc.path).catch(handleError),
         },
         {
           id: "refresh",
@@ -1109,6 +1325,7 @@ export default function App() {
 
   const openRepoContextMenu = (e: React.MouseEvent, repo: RepoBookmark) => {
     e.preventDefault();
+    e.stopPropagation();
     setContextMenu({
       x: e.clientX,
       y: e.clientY,

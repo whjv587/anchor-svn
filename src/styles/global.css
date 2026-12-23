@@ -1315,7 +1315,9 @@ button:disabled {
 .context-menu {
   position: fixed;
   z-index: 1200;
-  min-width: 196px;
+  min-width: 208px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -1336,6 +1338,12 @@ button:disabled {
   color: var(--text-primary);
   text-align: left;
   width: 100%;
+  white-space: nowrap;
+}
+
+.ctx-item:disabled {
+  opacity: 0.42;
+  cursor: default;
 }
 
 .ctx-item:hover:not(:disabled) {

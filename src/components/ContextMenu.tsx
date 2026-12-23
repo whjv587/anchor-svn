@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 export interface ContextMenuItem {
   id: string;
@@ -18,39 +18,78 @@ interface ContextMenuProps {
 }
 
 export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ left: x, top: y });
+
+  const normalizedItems = useMemo(() => {
+    const result: ContextMenuItem[] = [];
+    for (const item of items) {
+      if (item.separator) {
+        if (result.length === 0 || result[result.length - 1].separator) continue;
+        result.push(item);
+      } else {
+        result.push(item);
+      }
+    }
+    while (result.length > 0 && result[result.length - 1].separator) {
+      result.pop();
+    }
+    return result;
+  }, [items]);
+
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const pad = 8;
+    const left = Math.max(pad, Math.min(x, window.innerWidth - rect.width - pad));
+    const top = Math.max(pad, Math.min(y, window.innerHeight - rect.height - pad));
+    setPos({ left, top });
+  }, [x, y, normalizedItems.length]);
+
   useEffect(() => {
-    const close = () => onClose();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+    const onMouseDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        onClose();
+      }
     };
-    window.addEventListener("click", close);
-    window.addEventListener("contextmenu", close);
-    window.addEventListener("keydown", onKey);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    const onBlur = () => onClose();
+    window.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("blur", onBlur);
     return () => {
-      window.removeEventListener("click", close);
-      window.removeEventListener("contextmenu", close);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousedown", onMouseDown, true);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("blur", onBlur);
     };
   }, [onClose]);
 
-  const maxX = Math.max(8, window.innerWidth - 216);
-  const maxY = Math.max(8, window.innerHeight - Math.min(400, items.length * 32));
-  const left = Math.min(x, maxX);
-  const top = Math.min(y, maxY);
+  if (normalizedItems.length === 0) return null;
 
   return (
     <div
+      ref={menuRef}
       className="context-menu"
-      style={{ left, top }}
+      style={{ left: pos.left, top: pos.top }}
       onClick={(e) => e.stopPropagation()}
-      onContextMenu={(e) => e.preventDefault()}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
     >
-      {items.map((item) =>
+      {normalizedItems.map((item) =>
         item.separator ? (
           <div key={item.id} className="ctx-sep" />
         ) : (
           <button
             key={item.id}
+            type="button"
             className={`ctx-item ${item.danger ? "danger" : ""}`}
             disabled={item.disabled}
             onClick={() => {
