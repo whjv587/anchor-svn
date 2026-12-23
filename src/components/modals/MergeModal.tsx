@@ -2,12 +2,15 @@ import { useState } from "react";
 import { X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import type { CommandOutputResult, MergeOptions } from "../../types/svn";
+import { ModalProgressStrip, Spinner } from "../LoadingUI";
 
 interface MergeModalProps {
   dict: I18nDict;
   wcPath: string;
   currentUrl: string;
   initialRevRange?: string;
+  liveDetail?: string | null;
+  onCancelTask?: () => void;
   onRun: (opts: MergeOptions) => Promise<CommandOutputResult>;
   onClose: () => void;
 }
@@ -17,6 +20,8 @@ export function MergeModal({
   wcPath,
   currentUrl,
   initialRevRange = "",
+  liveDetail,
+  onCancelTask,
   onRun,
   onClose,
 }: MergeModalProps) {
@@ -32,7 +37,8 @@ export function MergeModal({
   const [ignoreAncestry, setIgnoreAncestry] = useState(false);
   const [accept, setAccept] = useState("postpone");
   const [dryRunOutput, setDryRunOutput] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [runningKind, setRunningKind] = useState<"dry" | "exec" | null>(null);
+  const busy = runningKind !== null;
 
   const buildOpts = (dryRun: boolean): MergeOptions => ({
     wcPath,
@@ -49,7 +55,8 @@ export function MergeModal({
   });
 
   const runMerge = async (dryRun: boolean) => {
-    setBusy(true);
+    if (busy) return;
+    setRunningKind(dryRun ? "dry" : "exec");
     try {
       const res = await onRun(buildOpts(dryRun));
       if (dryRun) {
@@ -60,27 +67,36 @@ export function MergeModal({
     } catch {
       // Handled by caller
     } finally {
-      setBusy(false);
+      setRunningKind(null);
     }
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={() => !busy && onClose()}>
       <div className="modal-dialog wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>{dict.modals.merge.title}</h2>
-          <button className="mini-icon-btn" onClick={onClose}><X size={16} /></button>
+          <button className="mini-icon-btn" disabled={busy} onClick={onClose}><X size={16} /></button>
         </div>
+
+        {busy && (
+          <ModalProgressStrip
+            label={runningKind === "dry" ? dict.loading.dryRunningMerge : dict.loading.merging}
+            detail={liveDetail}
+            cancelLabel={dict.activity.cancel}
+            onCancel={onCancelTask}
+          />
+        )}
 
         <div className="modal-body">
           <div className="segmented" style={{ alignSelf: "flex-start" }}>
-            <button className={`seg-btn ${mode === "reintegrate" ? "active" : ""}`} onClick={() => setMode("reintegrate")}>
+            <button className={`seg-btn ${mode === "reintegrate" ? "active" : ""}`} disabled={busy} onClick={() => setMode("reintegrate")}>
               {dict.modals.merge.modeReintegrate}
             </button>
-            <button className={`seg-btn ${mode === "range" ? "active" : ""}`} onClick={() => setMode("range")}>
+            <button className={`seg-btn ${mode === "range" ? "active" : ""}`} disabled={busy} onClick={() => setMode("range")}>
               {dict.modals.merge.modeRange}
             </button>
-            <button className={`seg-btn ${mode === "two-tree" ? "active" : ""}`} onClick={() => setMode("two-tree")}>
+            <button className={`seg-btn ${mode === "two-tree" ? "active" : ""}`} disabled={busy} onClick={() => setMode("two-tree")}>
               {dict.modals.merge.modeTwoTree}
             </button>
           </div>
@@ -89,12 +105,12 @@ export function MergeModal({
             <>
               <div className="form-field">
                 <label className="form-label">{dict.modals.merge.sourceUrl}</label>
-                <input className="input mono" value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} />
+                <input className="input mono" value={sourceUrl} disabled={busy} onChange={(e) => setSourceUrl(e.target.value)} />
               </div>
               {mode === "range" && (
                 <div className="form-field">
                   <label className="form-label">{dict.modals.merge.revRange}</label>
-                  <input className="input mono" placeholder="e.g. 12 or -12 or 10-15" value={revRange} onChange={(e) => setRevRange(e.target.value)} />
+                  <input className="input mono" placeholder="e.g. 12 or -12 or 10-15" value={revRange} disabled={busy} onChange={(e) => setRevRange(e.target.value)} />
                 </div>
               )}
             </>
@@ -103,21 +119,21 @@ export function MergeModal({
               <div className="form-grid-2">
                 <div className="form-field">
                   <label className="form-label">{dict.modals.merge.url1}</label>
-                  <input className="input mono" value={url1} onChange={(e) => setUrl1(e.target.value)} />
+                  <input className="input mono" value={url1} disabled={busy} onChange={(e) => setUrl1(e.target.value)} />
                 </div>
                 <div className="form-field">
                   <label className="form-label">{dict.modals.merge.rev1}</label>
-                  <input className="input mono" value={rev1} onChange={(e) => setRev1(e.target.value)} />
+                  <input className="input mono" value={rev1} disabled={busy} onChange={(e) => setRev1(e.target.value)} />
                 </div>
               </div>
               <div className="form-grid-2">
                 <div className="form-field">
                   <label className="form-label">{dict.modals.merge.url2}</label>
-                  <input className="input mono" value={url2} onChange={(e) => setUrl2(e.target.value)} />
+                  <input className="input mono" value={url2} disabled={busy} onChange={(e) => setUrl2(e.target.value)} />
                 </div>
                 <div className="form-field">
                   <label className="form-label">{dict.modals.merge.rev2}</label>
-                  <input className="input mono" value={rev2} onChange={(e) => setRev2(e.target.value)} />
+                  <input className="input mono" value={rev2} disabled={busy} onChange={(e) => setRev2(e.target.value)} />
                 </div>
               </div>
             </>
@@ -125,12 +141,12 @@ export function MergeModal({
 
           <div className="form-grid-2" style={{ alignItems: "center" }}>
             <label className="checkbox-row">
-              <input type="checkbox" checked={ignoreAncestry} onChange={(e) => setIgnoreAncestry(e.target.checked)} />
+              <input type="checkbox" checked={ignoreAncestry} disabled={busy} onChange={(e) => setIgnoreAncestry(e.target.checked)} />
               {dict.modals.merge.ignoreAncestry}
             </label>
             <div className="form-field">
               <label className="form-label">{dict.modals.merge.accept}</label>
-              <select className="select sm" value={accept} onChange={(e) => setAccept(e.target.value)}>
+              <select className="select sm" value={accept} disabled={busy} onChange={(e) => setAccept(e.target.value)}>
                 <option value="postpone">postpone</option>
                 <option value="mine-conflict">mine-conflict</option>
                 <option value="theirs-conflict">theirs-conflict</option>
@@ -149,12 +165,14 @@ export function MergeModal({
         </div>
 
         <div className="modal-footer">
-          <button className="btn" onClick={onClose}>{dict.common.cancel}</button>
+          <button className="btn" disabled={busy} onClick={onClose}>{dict.common.cancel}</button>
           <button className="btn" disabled={busy} onClick={() => void runMerge(true)}>
-            {dict.modals.merge.dryRunBtn}
+            {runningKind === "dry" && <Spinner size={13} />}
+            <span>{runningKind === "dry" ? dict.loading.dryRunningMerge : dict.modals.merge.dryRunBtn}</span>
           </button>
           <button className="btn primary" disabled={busy} onClick={() => void runMerge(false)}>
-            {dict.modals.merge.executeBtn}
+            {runningKind === "exec" && <Spinner size={13} />}
+            <span>{runningKind === "exec" ? dict.loading.merging : dict.modals.merge.executeBtn}</span>
           </button>
         </div>
       </div>

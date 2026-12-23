@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   Copy,
@@ -19,6 +19,7 @@ import { fmt } from "../i18n";
 import { formatBytes, formatShortDate } from "../lib/format";
 import { api } from "../lib/tauri";
 import { promptDialog } from "../lib/dialog";
+import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
 interface RepoBrowserProps {
   dict: I18nDict;
@@ -47,15 +48,23 @@ export function RepoBrowser({
   const [entries, setEntries] = useState<RepoEntry[]>([]);
   const [selected, setSelected] = useState<RepoEntry | null>(null);
   const [loading, setLoading] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [mutating, setMutating] = useState<"mkdir" | "delete" | null>(null);
   const [filePreview, setFilePreview] = useState<{ name: string; content: string } | null>(null);
+  const listReqIdRef = useRef(0);
+  const previewReqIdRef = useRef(0);
 
   const loadDir = async (url: string, rev = revInput) => {
     const clean = url.trim().replace(/\/+$/, "");
     if (!clean) return;
+    listReqIdRef.current += 1;
+    const reqId = listReqIdRef.current;
     setLoading(true);
     setFilePreview(null);
+    setPreviewLoading(false);
     try {
       const list = await api.list(clean, rev && rev !== "HEAD" ? rev : null);
+      if (reqId !== listReqIdRef.current) return;
       list.sort((a, b) => {
         if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
         return a.name.localeCompare(b.name);
@@ -65,9 +74,13 @@ export function RepoBrowser({
       setUrlInput(clean);
       setSelected(null);
     } catch (err) {
-      onError(err);
+      if (reqId === listReqIdRef.current) {
+        onError(err);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === listReqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -76,6 +89,7 @@ export function RepoBrowser({
       setEntries([]);
       setSelected(null);
       setFilePreview(null);
+      setPreviewLoading(false);
       setUrlInput(initialUrl);
       setCurrentUrl(initialUrl);
       void loadDir(initialUrl, "HEAD");
@@ -84,7 +98,7 @@ export function RepoBrowser({
   }, [initialUrl]);
 
   const goUp = () => {
-    if (!currentUrl) return;
+    if (!currentUrl || loading) return;
     const match = currentUrl.match(/^([a-z+]+:\/\/[^/]+)(.*)$/i);
     if (!match) return;
     const origin = match[1];
@@ -95,18 +109,28 @@ export function RepoBrowser({
   };
 
   const handleViewFile = async (entry: RepoEntry) => {
-    setLoading(true);
+    previewReqIdRef.current += 1;
+    const reqId = previewReqIdRef.current;
+    setPreviewLoading(true);
+    setFilePreview({ name: entry.name, content: "" });
     try {
       const content = await api.cat(entry.fullUrl, revInput !== "HEAD" ? revInput : null);
+      if (reqId !== previewReqIdRef.current) return;
       setFilePreview({ name: entry.name, content: content.slice(0, 200_000) });
     } catch (err) {
-      onError(err);
+      if (reqId === previewReqIdRef.current) {
+        setFilePreview(null);
+        onError(err);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === previewReqIdRef.current) {
+        setPreviewLoading(false);
+      }
     }
   };
 
   const handleMkdir = async () => {
+    if (mutating) return;
     const res = await promptDialog({
       title: dict.repo.newFolder,
       fields: [
@@ -128,6 +152,7 @@ export function RepoBrowser({
     const name = (res.name ?? "").trim();
     if (!name) return;
     const msg = (res.message ?? "").trim() || `Create directory ${name}`;
+    setMutating("mkdir");
     try {
       const newUrl = `${currentUrl.replace(/\/+$/, "")}/${name}`;
       await api.remoteMkdir(newUrl, msg, true);
@@ -135,10 +160,13 @@ export function RepoBrowser({
       await loadDir(currentUrl);
     } catch (err) {
       onError(err);
+    } finally {
+      setMutating(null);
     }
   };
 
   const handleDelete = async (entry: RepoEntry) => {
+    if (mutating) return;
     const res = await promptDialog({
       title: dict.repo.delete,
       message: fmt(dict.repo.confirmDelete, { url: entry.fullUrl }),
@@ -155,12 +183,15 @@ export function RepoBrowser({
     });
     if (!res) return;
     const msg = (res.message ?? "").trim() || `Delete ${entry.name}`;
+    setMutating("delete");
     try {
       await api.remoteDelete(entry.fullUrl, msg);
       onNotify(dict.toast.committed, "success");
       await loadDir(currentUrl);
     } catch (err) {
       onError(err);
+    } finally {
+      setMutating(null);
     }
   };
 
@@ -186,7 +217,7 @@ export function RepoBrowser({
     <div className="view-body">
       <div className="subbar">
         <div className="subbar-group" style={{ flex: 1 }}>
-          <button className="btn sm" onClick={goUp} title={dict.repo.up}>
+          <button className="btn sm" onClick={goUp} disabled={loading} title={dict.repo.up}>
             <ArrowUp size={13} />
           </button>
           <input
@@ -195,7 +226,7 @@ export function RepoBrowser({
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") void loadDir(urlInput);
+              if (e.key === "Enter" && !loading) void loadDir(urlInput);
             }}
           />
           <input
@@ -205,20 +236,21 @@ export function RepoBrowser({
             onChange={(e) => setRevInput(e.target.value)}
             placeholder="HEAD"
             onKeyDown={(e) => {
-              if (e.key === "Enter") void loadDir(urlInput, revInput);
+              if (e.key === "Enter" && !loading) void loadDir(urlInput, revInput);
             }}
           />
           <button className="btn sm primary" onClick={() => void loadDir(urlInput, revInput)} disabled={loading}>
-            {dict.repo.go}
+            {loading && <Spinner size={12} />}
+            <span>{dict.repo.go}</span>
           </button>
-          <button className="btn sm" onClick={() => void loadDir(currentUrl, revInput)} disabled={loading}>
+          <button className="btn sm" onClick={() => void loadDir(currentUrl, revInput)} disabled={loading} title={dict.common.refresh}>
             <RefreshCw size={12} className={loading ? "spin" : ""} />
           </button>
         </div>
 
         <div className="subbar-group">
-          <button className="btn sm" onClick={handleMkdir} title={dict.repo.newFolder}>
-            <FolderPlus size={13} />
+          <button className="btn sm" onClick={handleMkdir} disabled={loading || Boolean(mutating)} title={dict.repo.newFolder}>
+            {mutating === "mkdir" ? <Spinner size={13} /> : <FolderPlus size={13} />}
             {dict.repo.newFolder}
           </button>
           <button
@@ -253,18 +285,25 @@ export function RepoBrowser({
               <button className="btn sm" onClick={() => void handleCopyUrl(selected.fullUrl)} title={dict.repo.copyUrl}>
                 <Copy size={12} />
               </button>
-              <button className="btn sm danger" onClick={() => void handleDelete(selected)} title={dict.repo.delete}>
-                <Trash2 size={12} />
+              <button
+                className="btn sm danger"
+                disabled={loading || Boolean(mutating)}
+                onClick={() => void handleDelete(selected)}
+                title={dict.repo.delete}
+              >
+                {mutating === "delete" ? <Spinner size={12} /> : <Trash2 size={12} />}
               </button>
             </>
           )}
         </div>
       </div>
 
+      {(loading && entries.length > 0) || mutating ? <IndeterminateBar subtle /> : null}
+
       <div className="split-h">
         <div className="list-scroll" style={{ flex: 1 }}>
           {loading && entries.length === 0 ? (
-            <div className="empty-state">{dict.common.loading}</div>
+            <ViewSkeleton variant="table" label={dict.loading.loadingRepo} rows={8} />
           ) : entries.length === 0 ? (
             <div className="empty-state">{dict.repo.noEntries}</div>
           ) : (
@@ -318,17 +357,32 @@ export function RepoBrowser({
           )}
         </div>
 
-        {filePreview && (
+        {(filePreview || previewLoading) && (
           <div style={{ width: "44%", borderLeft: "1px solid var(--border-subtle)", display: "flex", flexDirection: "column", background: "var(--bg-code)" }}>
             <div className="diff-toolbar">
-              <strong className="mono">{dict.repo.filePreview}: {filePreview.name}</strong>
-              <button className="btn sm ghost" onClick={() => setFilePreview(null)}>
+              <strong className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {dict.repo.filePreview}: {filePreview?.name || ""}
+              </strong>
+              <button
+                className="btn sm ghost"
+                onClick={() => {
+                  previewReqIdRef.current += 1;
+                  setPreviewLoading(false);
+                  setFilePreview(null);
+                }}
+              >
                 {dict.common.close}
               </button>
             </div>
-            <pre className="diff-scroll" style={{ margin: 0, padding: 12 }}>
-              {filePreview.content}
-            </pre>
+            {previewLoading ? (
+              <div className="diff-scroll">
+                <ViewSkeleton variant="diff" label={dict.loading.loadingFile} rows={10} />
+              </div>
+            ) : (
+              <pre className="diff-scroll" style={{ margin: 0, padding: 12 }}>
+                {filePreview?.content}
+              </pre>
+            )}
           </div>
         )}
       </div>

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
+import { ModalProgressStrip, Spinner } from "../LoadingUI";
 
 interface ConflictModalProps {
   dict: I18nDict;
@@ -23,22 +24,28 @@ export function ConflictModal({ dict, paths, onResolve, onClose }: ConflictModal
   ];
 
   const handleSubmit = async () => {
+    if (busy) return;
     setBusy(true);
     try {
       await onResolve(accept);
       onClose();
+    } catch {
+      // Handled by caller
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={() => !busy && onClose()}>
       <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>{dict.modals.conflict.title}</h2>
-          <button className="mini-icon-btn" onClick={onClose}><X size={16} /></button>
+          <button className="mini-icon-btn" disabled={busy} onClick={onClose}><X size={16} /></button>
         </div>
+
+        {busy && <ModalProgressStrip label={dict.loading.resolving} />}
+
         <div className="modal-body">
           <div className="form-hint">
             {dict.modals.conflict.desc} ({paths.join(", ")})
@@ -50,6 +57,7 @@ export function ConflictModal({ dict, paths, onResolve, onClose }: ConflictModal
                   type="radio"
                   name="resolve-accept"
                   checked={accept === opt.key}
+                  disabled={busy}
                   onChange={() => setAccept(opt.key)}
                 />
                 <span>{opt.label}</span>
@@ -58,9 +66,10 @@ export function ConflictModal({ dict, paths, onResolve, onClose }: ConflictModal
           </div>
         </div>
         <div className="modal-footer">
-          <button className="btn" onClick={onClose}>{dict.common.cancel}</button>
+          <button className="btn" disabled={busy} onClick={onClose}>{dict.common.cancel}</button>
           <button className="btn primary" disabled={busy} onClick={() => void handleSubmit()}>
-            {dict.common.apply}
+            {busy && <Spinner size={13} />}
+            <span>{busy ? dict.loading.resolving : dict.common.apply}</span>
           </button>
         </div>
       </div>

@@ -2,12 +2,14 @@ import { useEffect, useRef } from "react";
 import { Ban, Trash2, X } from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
 import type { ActivityEvent } from "../types/svn";
+import { IndeterminateBar, Spinner } from "./LoadingUI";
 
 interface ActivityDrawerProps {
   dict: I18nDict;
   height: number;
   events: ActivityEvent[];
   activeTaskIds: string[];
+  activeOpLabel?: string | null;
   onClear: () => void;
   onCancelTask: (taskId: string) => void;
   onClose: () => void;
@@ -18,11 +20,13 @@ export function ActivityDrawer({
   height,
   events,
   activeTaskIds,
+  activeOpLabel,
   onClear,
   onCancelTask,
   onClose,
 }: ActivityDrawerProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const isRunning = activeTaskIds.length > 0 || Boolean(activeOpLabel);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -33,15 +37,19 @@ export function ActivityDrawer({
   return (
     <div className="activity-drawer" style={{ height }}>
       <div className="activity-header">
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
           <strong>{dict.activity.title}</strong>
-          {activeTaskIds.length > 0 && (
-            <span className="st-badge st-incoming">
-              {dict.activity.running} ({activeTaskIds.length})
+          {isRunning && (
+            <span className="st-badge st-incoming" style={{ gap: 5, display: "inline-flex", alignItems: "center" }}>
+              <Spinner size={11} />
+              <span>
+                {activeOpLabel || dict.activity.running}
+                {activeTaskIds.length > 1 ? ` (${activeTaskIds.length})` : ""}
+              </span>
             </span>
           )}
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
           {activeTaskIds.length > 0 && (
             <button
               className="btn sm danger"
@@ -69,6 +77,8 @@ export function ActivityDrawer({
           </button>
         </div>
       </div>
+
+      {isRunning && <IndeterminateBar className="activity-drawer-progress" />}
 
       <div className="activity-body" ref={scrollRef}>
         {events.length === 0 ? (

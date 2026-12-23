@@ -4,6 +4,7 @@ import { AlertCircle, CheckCircle2, FolderOpen, RotateCcw, X } from "lucide-reac
 import type { I18nDict } from "../../i18n/zh";
 import type { AppSettings, SvnVersionInfo } from "../../types/svn";
 import { api, formatErrorMessage } from "../../lib/tauri";
+import { Spinner } from "../LoadingUI";
 
 interface SettingsModalProps {
   dict: I18nDict;
@@ -21,6 +22,7 @@ export function SettingsModal({ dict, settings, svnVersion, onSave, onClose }: S
   const [probed, setProbed] = useState<SvnVersionInfo | null>(svnVersion);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [detected, setDetected] = useState<SvnVersionInfo[]>([]);
 
   const probe = async (mode: "bundled" | "custom", pathValue: string | null) => {
@@ -169,13 +171,15 @@ export function SettingsModal({ dict, settings, svnVersion, onSave, onClose }: S
                 </button>
                 <button
                   className="btn"
-                  disabled={probing}
+                  disabled={probing || saving}
                   onClick={() => void probe("custom", draft.svnBinaryPath ?? null)}
                 >
-                  {dict.modals.settings.testProbe}
+                  {probing && <Spinner size={12} />}
+                  <span>{probing ? dict.loading.probingSvn : dict.modals.settings.testProbe}</span>
                 </button>
                 <button
                   className="btn ghost"
+                  disabled={probing || saving}
                   onClick={() => switchMode("bundled")}
                   title={dict.modals.settings.resetBundled}
                 >
@@ -215,7 +219,10 @@ export function SettingsModal({ dict, settings, svnVersion, onSave, onClose }: S
           <div className="svn115-box">
             <div className="svn115-box-title">{dict.modals.settings.diagnostics}</div>
             {probing ? (
-              <div className="form-hint">{dict.common.loading}</div>
+              <div className="form-hint" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <Spinner size={12} />
+                <span>{dict.loading.probingSvn}</span>
+              </div>
             ) : probed ? (
               <div style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 6 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
@@ -310,20 +317,27 @@ export function SettingsModal({ dict, settings, svnVersion, onSave, onClose }: S
         </div>
 
         <div className="modal-footer">
-          <button className="btn" onClick={onClose}>{dict.common.cancel}</button>
+          <button className="btn" disabled={saving} onClick={onClose}>{dict.common.cancel}</button>
           <button
             className="btn primary"
-            disabled={!canSave}
+            disabled={!canSave || saving}
             onClick={async () => {
-              const payload: AppSettings = {
-                ...draft,
-                svnBinaryPath: engineMode === "custom" ? draft.svnBinaryPath?.trim() || null : null,
-              };
-              await onSave(payload);
-              onClose();
+              if (saving) return;
+              setSaving(true);
+              try {
+                const payload: AppSettings = {
+                  ...draft,
+                  svnBinaryPath: engineMode === "custom" ? draft.svnBinaryPath?.trim() || null : null,
+                };
+                await onSave(payload);
+                onClose();
+              } finally {
+                setSaving(false);
+              }
             }}
           >
-            {dict.common.save}
+            {saving && <Spinner size={13} />}
+            <span>{saving ? dict.loading.saving : dict.common.save}</span>
           </button>
         </div>
       </div>

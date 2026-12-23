@@ -37,7 +37,7 @@ export function DialogModal({ dict, request, onResolve }: DialogModalProps) {
   };
 
   return (
-    <div className="modal-backdrop" style={{ zIndex: 1150 }} onClick={handleCancel}>
+    <div className="modal-backdrop topmost" style={{ zIndex: 1250 }} onClick={handleCancel}>
       <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 style={{ display: "flex", alignItems: "center", gap: 7 }}>

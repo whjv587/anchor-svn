@@ -72,6 +72,7 @@ import { ShelvesView } from "./components/ShelvesView";
 import { WcInfoView } from "./components/WcInfoView";
 import { ActivityDrawer } from "./components/ActivityDrawer";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
+import { GlobalProgressOverlay } from "./components/LoadingUI";
 
 import { AddRepoModal } from "./components/modals/AddRepoModal";
 import { CheckoutModal } from "./components/modals/CheckoutModal";
@@ -147,7 +148,10 @@ export default function App() {
   const [blameTarget, setBlameTarget] = useState<string>("");
   const [propsTarget, setPropsTarget] = useState<string>("");
 
-  const [busy, setBusy] = useState(false);
+  const [activeOps, setActiveOps] = useState<
+    Array<{ id: number; kind: string; label: string; blocking: boolean; taskId?: string; startedAt: number }>
+  >([]);
+  const [latestActivityLine, setLatestActivityLine] = useState<string | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
   const [activityHeight, setActivityHeight] = useState(210);
   const [activityEvents, setActivityEvents] = useState<ActivityEvent[]>([]);
@@ -160,6 +164,43 @@ export default function App() {
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const overlaySeqRef = useRef(0);
+  const opSeqRef = useRef(0);
+  const diffReqIdRef = useRef(0);
+
+  const busy = activeOps.length > 0;
+  const primaryOp = activeOps.length > 0 ? activeOps[activeOps.length - 1] : null;
+  const primaryBlockingOp = useMemo(() => {
+    for (let i = activeOps.length - 1; i >= 0; i -= 1) {
+      if (activeOps[i].blocking) return activeOps[i];
+    }
+    return null;
+  }, [activeOps]);
+
+  const runTrackedOp = useCallback(
+    async <T,>(
+      opts: { kind: string; label: string; blocking?: boolean; taskId?: string },
+      fn: () => Promise<T>
+    ): Promise<T> => {
+      opSeqRef.current += 1;
+      const id = opSeqRef.current;
+      const op = {
+        id,
+        kind: opts.kind,
+        label: opts.label,
+        blocking: Boolean(opts.blocking),
+        taskId: opts.taskId,
+        startedAt: Date.now(),
+      };
+      setLatestActivityLine(null);
+      setActiveOps((prev) => [...prev, op]);
+      try {
+        return await fn();
+      } finally {
+        setActiveOps((prev) => prev.filter((item) => item.id !== id));
+      }
+    },
+    []
+  );
 
   const lang = config?.settings.language ?? "zh";
   const theme = config?.settings.theme ?? "system";
@@ -255,6 +296,9 @@ export default function App() {
         const next = prev.length > 800 ? prev.slice(prev.length - 600) : prev;
         return [...next, p];
       });
+      if ((p.stream === "stdout" || p.stream === "meta") && p.line.trim()) {
+        setLatestActivityLine(p.line.trim());
+      }
       setActiveTasks((prev) => {
         const next = new Set(prev);
         if (p.stream === "meta") next.add(p.taskId);
@@ -269,26 +313,35 @@ export default function App() {
 
   const loadDiffForEntry = useCallback(
     async (wcPath: string, entry: StatusEntry | null, ws = ignoreWs) => {
+      diffReqIdRef.current += 1;
+      const reqId = diffReqIdRef.current;
       if (!entry || entry.isDir || entry.itemStatus === "unversioned" || entry.itemStatus === "ignored") {
         setDiff(null);
         setImageDiff(null);
+        setDiffLoading(false);
         return;
       }
       setDiffLoading(true);
       try {
         const img = await api.imageDiff(wcPath, entry.relPath);
+        if (reqId !== diffReqIdRef.current) return;
         if (img) {
           setImageDiff(img);
           setDiff(null);
         } else {
           setImageDiff(null);
           const d = await api.diffWorking(wcPath, [entry.relPath], ws);
+          if (reqId !== diffReqIdRef.current) return;
           setDiff(d);
         }
       } catch (err) {
-        handleError(err);
+        if (reqId === diffReqIdRef.current) {
+          handleError(err);
+        }
       } finally {
-        setDiffLoading(false);
+        if (reqId === diffReqIdRef.current) {
+          setDiffLoading(false);
+        }
       }
     },
     [handleError, ignoreWs]
@@ -297,63 +350,78 @@ export default function App() {
   const refreshWc = useCallback(
     async (wcPath: string, checkUpdates = false, incAll = includeAllFiles) => {
       setStatusLoading(true);
-      setBusy(true);
       try {
-        const [info, statuses] = await Promise.all([
-          api.wcInfo(wcPath, null),
-          api.status(wcPath, checkUpdates, true, incAll),
-        ]);
-        setActiveWcInfo(info);
-        setStatusEntries(statuses);
-        setSelectedPaths((prev) => {
-          if (prev.size === 0) return prev;
-          const valid = new Set(statuses.map((s) => s.relPath));
-          let changed = false;
-          const next = new Set<string>();
-          for (const p of prev) {
-            if (valid.has(p)) next.add(p);
-            else changed = true;
+        await runTrackedOp(
+          {
+            kind: checkUpdates ? "check-updates" : "refresh",
+            label: checkUpdates ? dict.loading.checkingUpdates : dict.loading.refreshing,
+            blocking: false,
+          },
+          async () => {
+            const [info, statuses] = await Promise.all([
+              api.wcInfo(wcPath, null),
+              api.status(wcPath, checkUpdates, true, incAll),
+            ]);
+            setActiveWcInfo(info);
+            setStatusEntries(statuses);
+            setSelectedPaths((prev) => {
+              if (prev.size === 0) return prev;
+              const valid = new Set(statuses.map((s) => s.relPath));
+              let changed = false;
+              const next = new Set<string>();
+              for (const p of prev) {
+                if (valid.has(p)) next.add(p);
+                else changed = true;
+              }
+              return changed ? next : prev;
+            });
+
+            const modCount = statuses.filter((s) => isModifiedLike(s.itemStatus, s.propsStatus, s.treeConflicted)).length;
+            const confCount = statuses.filter((s) => s.itemStatus === "conflicted" || s.propsStatus === "conflicted" || s.treeConflicted).length;
+            setWcChangeCounts((prev) => ({
+              ...prev,
+              [wcPath]: { modified: modCount, conflicted: confCount },
+            }));
+
+            // Update bookmark metadata silently
+            const updatedCfg = await api.upsertWorkingCopy({
+              id: wcPath,
+              name: baseName(wcPath),
+              path: wcPath,
+              url: info.url,
+              wcFormat: info.wcFormat ?? null,
+              storePristine: info.storePristine ?? null,
+              lastOpened: new Date().toISOString(),
+            });
+            setConfig(updatedCfg);
+
+            // Keep selection in sync
+            if (focusedEntry) {
+              const still = statuses.find((s) => s.relPath === focusedEntry.relPath) ?? null;
+              setFocusedEntry(still);
+              if (still) void loadDiffForEntry(wcPath, still);
+              else {
+                setDiff(null);
+                setImageDiff(null);
+              }
+            }
           }
-          return changed ? next : prev;
-        });
-
-        const modCount = statuses.filter((s) => isModifiedLike(s.itemStatus, s.propsStatus, s.treeConflicted)).length;
-        const confCount = statuses.filter((s) => s.itemStatus === "conflicted" || s.propsStatus === "conflicted" || s.treeConflicted).length;
-        setWcChangeCounts((prev) => ({
-          ...prev,
-          [wcPath]: { modified: modCount, conflicted: confCount },
-        }));
-
-        // Update bookmark metadata silently
-        const updatedCfg = await api.upsertWorkingCopy({
-          id: wcPath,
-          name: baseName(wcPath),
-          path: wcPath,
-          url: info.url,
-          wcFormat: info.wcFormat ?? null,
-          storePristine: info.storePristine ?? null,
-          lastOpened: new Date().toISOString(),
-        });
-        setConfig(updatedCfg);
-
-        // Keep selection in sync
-        if (focusedEntry) {
-          const still = statuses.find((s) => s.relPath === focusedEntry.relPath) ?? null;
-          setFocusedEntry(still);
-          if (still) void loadDiffForEntry(wcPath, still);
-          else {
-            setDiff(null);
-            setImageDiff(null);
-          }
-        }
+        );
       } catch (err) {
         handleError(err);
       } finally {
         setStatusLoading(false);
-        setBusy(false);
       }
     },
-    [focusedEntry, handleError, includeAllFiles, loadDiffForEntry]
+    [
+      dict.loading.checkingUpdates,
+      dict.loading.refreshing,
+      focusedEntry,
+      handleError,
+      includeAllFiles,
+      loadDiffForEntry,
+      runTrackedOp,
+    ]
   );
 
   // When active WC changes, load it and attach watcher
@@ -409,22 +477,22 @@ export default function App() {
           return;
         }
         if (modal) {
-          setModal(null);
+          if (!busy) setModal(null);
           return;
         }
       }
       if (!(e.metaKey || e.ctrlKey)) return;
       const k = e.key.toLowerCase();
-      if (k === "r" && activeWcPath) {
+      if (k === "r" && activeWcPath && !busy) {
         e.preventDefault();
         void refreshWc(activeWcPath, false, includeAllFiles);
-      } else if (k === "u" && e.shiftKey && activeWcPath) {
+      } else if (k === "u" && e.shiftKey && activeWcPath && !busy) {
         e.preventDefault();
         void refreshWc(activeWcPath, true, includeAllFiles);
-      } else if (k === "u" && activeWcPath) {
+      } else if (k === "u" && activeWcPath && !busy) {
         e.preventDefault();
         void handleUpdate();
-      } else if (k === "k" && activeWcPath) {
+      } else if (k === "k" && activeWcPath && !busy) {
         e.preventDefault();
         setModal({ type: "commit" });
       } else if (k === "j") {
@@ -441,26 +509,31 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeWcPath, authModal, dialogModal, includeAllFiles, modal, refreshWc]);
+  }, [activeWcPath, authModal, busy, dialogModal, includeAllFiles, modal, refreshWc]);
 
   const handleOpenExistingWc = async () => {
     const selected = await open({ directory: true, multiple: false });
     if (typeof selected !== "string") return;
     try {
-      const info = await api.wcInfo(selected);
-      const updated = await api.upsertWorkingCopy({
-        id: selected,
-        name: baseName(selected),
-        path: selected,
-        url: info.url,
-        wcFormat: info.wcFormat ?? null,
-        storePristine: info.storePristine ?? null,
-        lastOpened: new Date().toISOString(),
-      });
-      setConfig(updated);
-      setActiveRepoUrl(null);
-      setActiveWcPath(selected);
-      setActiveTab("status");
+      await runTrackedOp(
+        { kind: "open-wc", label: dict.loading.openingWc, blocking: true },
+        async () => {
+          const info = await api.wcInfo(selected);
+          const updated = await api.upsertWorkingCopy({
+            id: selected,
+            name: baseName(selected),
+            path: selected,
+            url: info.url,
+            wcFormat: info.wcFormat ?? null,
+            storePristine: info.storePristine ?? null,
+            lastOpened: new Date().toISOString(),
+          });
+          setConfig(updated);
+          setActiveRepoUrl(null);
+          setActiveWcPath(selected);
+          setActiveTab("status");
+        }
+      );
     } catch (err) {
       handleError(err);
     }
@@ -470,20 +543,25 @@ export default function App() {
     const selected = await open({ directory: true, multiple: false });
     if (typeof selected !== "string") return;
     try {
-      const repoUrl = await api.createLocalRepo(selected);
-      await api.remoteMkdir(`${repoUrl}/trunk`, "Initial trunk", true);
-      await api.remoteMkdir(`${repoUrl}/branches`, "Initial branches", true);
-      await api.remoteMkdir(`${repoUrl}/tags`, "Initial tags", true);
-      const updated = await api.upsertRepository({
-        id: crypto.randomUUID(),
-        name: baseName(selected),
-        url: repoUrl,
-      });
-      setConfig(updated);
-      setActiveWcPath(null);
-      setActiveRepoUrl(repoUrl);
-      setActiveTab("repo");
-      notify(`${dict.toast.repoCreated}: ${repoUrl}`, "success");
+      await runTrackedOp(
+        { kind: "create-repo", label: dict.loading.creatingRepo, blocking: true },
+        async () => {
+          const repoUrl = await api.createLocalRepo(selected);
+          await api.remoteMkdir(`${repoUrl}/trunk`, "Initial trunk", true);
+          await api.remoteMkdir(`${repoUrl}/branches`, "Initial branches", true);
+          await api.remoteMkdir(`${repoUrl}/tags`, "Initial tags", true);
+          const updated = await api.upsertRepository({
+            id: crypto.randomUUID(),
+            name: baseName(selected),
+            url: repoUrl,
+          });
+          setConfig(updated);
+          setActiveWcPath(null);
+          setActiveRepoUrl(repoUrl);
+          setActiveTab("repo");
+          notify(`${dict.toast.repoCreated}: ${repoUrl}`, "success");
+        }
+      );
     } catch (err) {
       handleError(err);
     }
@@ -511,72 +589,81 @@ export default function App() {
   };
 
   const handleCheckout = async (opts: CheckoutOptions) => {
-    setBusy(true);
+    const taskId = crypto.randomUUID();
     try {
-      await api.checkout(opts);
-      notify(dict.toast.checkedOut, "success");
-      const info = await api.wcInfo(opts.targetDir);
-      const updated = await api.upsertWorkingCopy({
-        id: opts.targetDir,
-        name: baseName(opts.targetDir),
-        path: opts.targetDir,
-        url: info.url,
-        wcFormat: info.wcFormat ?? null,
-        storePristine: info.storePristine ?? null,
-        lastOpened: new Date().toISOString(),
-      });
-      setConfig(updated);
-      setActiveRepoUrl(null);
-      setActiveWcPath(opts.targetDir);
-      setActiveTab("status");
+      await runTrackedOp(
+        { kind: "checkout", label: dict.loading.checkingOut, blocking: false, taskId },
+        async () => {
+          await api.checkout(opts, taskId);
+          notify(dict.toast.checkedOut, "success");
+          const info = await api.wcInfo(opts.targetDir);
+          const updated = await api.upsertWorkingCopy({
+            id: opts.targetDir,
+            name: baseName(opts.targetDir),
+            path: opts.targetDir,
+            url: info.url,
+            wcFormat: info.wcFormat ?? null,
+            storePristine: info.storePristine ?? null,
+            lastOpened: new Date().toISOString(),
+          });
+          setConfig(updated);
+          setActiveRepoUrl(null);
+          setActiveWcPath(opts.targetDir);
+          setActiveTab("status");
+        }
+      );
     } catch (err) {
       handleError(err);
       throw err;
-    } finally {
-      setBusy(false);
     }
   };
 
   const handleUpdate = async (revision?: string) => {
     if (!activeWcPath) return;
-    setBusy(true);
+    const taskId = crypto.randomUUID();
     try {
-      await api.update(activeWcPath, [], revision ?? null, null, false);
-      notify(dict.toast.updated, "success");
-      await refreshWc(activeWcPath, false, includeAllFiles);
+      await runTrackedOp(
+        { kind: "update", label: dict.loading.updating, blocking: true, taskId },
+        async () => {
+          await api.update(activeWcPath, [], revision ?? null, null, false, null, taskId);
+          notify(dict.toast.updated, "success");
+          await refreshWc(activeWcPath, false, includeAllFiles);
+        }
+      );
     } catch (err) {
       handleError(err);
-    } finally {
-      setBusy(false);
     }
   };
 
   const handleCommit = async (paths: string[], message: string, keepLocks: boolean) => {
     if (!activeWcPath) return;
-    setBusy(true);
+    const taskId = crypto.randomUUID();
     try {
-      const entryMap = new Map(statusEntries.map((e) => [e.relPath, e]));
-      const unversionedPaths = paths.filter((p) => entryMap.get(p)?.itemStatus === "unversioned");
-      const missingPaths = paths.filter((p) => entryMap.get(p)?.itemStatus === "missing");
+      await runTrackedOp(
+        { kind: "commit", label: dict.loading.committing, blocking: false, taskId },
+        async () => {
+          const entryMap = new Map(statusEntries.map((e) => [e.relPath, e]));
+          const unversionedPaths = paths.filter((p) => entryMap.get(p)?.itemStatus === "unversioned");
+          const missingPaths = paths.filter((p) => entryMap.get(p)?.itemStatus === "missing");
 
-      if (unversionedPaths.length > 0) {
-        await api.add(activeWcPath, unversionedPaths, false, true);
-      }
-      if (missingPaths.length > 0) {
-        await api.delete(activeWcPath, missingPaths, false, false);
-      }
+          if (unversionedPaths.length > 0) {
+            await api.add(activeWcPath, unversionedPaths, false, true);
+          }
+          if (missingPaths.length > 0) {
+            await api.delete(activeWcPath, missingPaths, false, false);
+          }
 
-      await api.commit(activeWcPath, paths, message, keepLocks, null);
-      notify(dict.toast.committed, "success");
-      const cfg = await api.getConfig();
-      setConfig(cfg);
-      setSelectedPaths(new Set());
-      await refreshWc(activeWcPath, false, includeAllFiles);
+          await api.commit(activeWcPath, paths, message, keepLocks, null, null, taskId);
+          notify(dict.toast.committed, "success");
+          const cfg = await api.getConfig();
+          setConfig(cfg);
+          setSelectedPaths(new Set());
+          await refreshWc(activeWcPath, false, includeAllFiles);
+        }
+      );
     } catch (err) {
       handleError(err);
       throw err;
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -587,90 +674,111 @@ export default function App() {
     revision: string | null,
     parents: boolean
   ) => {
-    setBusy(true);
     try {
-      await api.copy(src, dst, message, revision, parents);
-      notify(dict.toast.committed, "success");
-      if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
+      await runTrackedOp(
+        { kind: "branch-tag", label: dict.loading.branching, blocking: false },
+        async () => {
+          await api.copy(src, dst, message, revision, parents);
+          notify(dict.toast.committed, "success");
+          if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
+        }
+      );
     } catch (err) {
       handleError(err);
       throw err;
-    } finally {
-      setBusy(false);
     }
   };
 
   const handleMerge = async (opts: MergeOptions): Promise<CommandOutputResult> => {
-    setBusy(true);
+    const taskId = crypto.randomUUID();
     try {
-      const res = await api.merge(opts);
-      if (!opts.dryRun) {
-        notify(dict.toast.merged, "success");
-        if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
-      }
-      return res;
+      return await runTrackedOp(
+        {
+          kind: "merge",
+          label: opts.dryRun ? dict.loading.dryRunningMerge : dict.loading.merging,
+          blocking: false,
+          taskId,
+        },
+        async () => {
+          const res = await api.merge(opts, taskId);
+          if (!opts.dryRun) {
+            notify(dict.toast.merged, "success");
+            if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
+          }
+          return res;
+        }
+      );
     } catch (err) {
       handleError(err);
       throw err;
-    } finally {
-      setBusy(false);
     }
   };
 
   const handleSwitch = async (url: string, revision: string | null, ignoreAncestry: boolean) => {
     if (!activeWcPath) return;
-    setBusy(true);
+    const taskId = crypto.randomUUID();
     try {
-      await api.switchUrl(activeWcPath, url, revision, ignoreAncestry);
-      notify(dict.toast.switched, "success");
-      await refreshWc(activeWcPath, false, includeAllFiles);
+      await runTrackedOp(
+        { kind: "switch", label: dict.loading.switching, blocking: false, taskId },
+        async () => {
+          await api.switchUrl(activeWcPath, url, revision, ignoreAncestry, null, taskId);
+          notify(dict.toast.switched, "success");
+          await refreshWc(activeWcPath, false, includeAllFiles);
+        }
+      );
     } catch (err) {
       handleError(err);
       throw err;
-    } finally {
-      setBusy(false);
     }
   };
 
   const handleRelocate = async (fromUrl: string, toUrl: string) => {
     if (!activeWcPath) return;
-    setBusy(true);
     try {
-      await api.relocate(activeWcPath, fromUrl, toUrl);
-      notify(dict.toast.relocated, "success");
-      await refreshWc(activeWcPath, false, includeAllFiles);
+      await runTrackedOp(
+        { kind: "relocate", label: dict.loading.relocating, blocking: false },
+        async () => {
+          await api.relocate(activeWcPath, fromUrl, toUrl);
+          notify(dict.toast.relocated, "success");
+          await refreshWc(activeWcPath, false, includeAllFiles);
+        }
+      );
     } catch (err) {
       handleError(err);
       throw err;
-    } finally {
-      setBusy(false);
     }
   };
 
   const handleCleanup = async (opts: CleanupOptions) => {
-    setBusy(true);
     try {
-      await api.cleanup(opts);
-      notify(dict.toast.cleaned, "success");
-      if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
+      await runTrackedOp(
+        { kind: "cleanup", label: dict.loading.cleaning, blocking: false },
+        async () => {
+          await api.cleanup(opts);
+          notify(dict.toast.cleaned, "success");
+          if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
+        }
+      );
     } catch (err) {
       handleError(err);
-    } finally {
-      setBusy(false);
+      throw err;
     }
   };
 
   const handleUpgrade = async (compatibleVersion: string | null) => {
     if (!activeWcPath) return;
-    setBusy(true);
     try {
-      await api.upgrade(activeWcPath, compatibleVersion);
-      notify(dict.toast.upgraded, "success");
-      await refreshWc(activeWcPath, false, includeAllFiles);
+      await runTrackedOp(
+        { kind: "upgrade", label: dict.loading.upgrading, blocking: false },
+        async () => {
+          await api.upgrade(activeWcPath, compatibleVersion);
+          notify(dict.toast.upgraded, "success");
+          await refreshWc(activeWcPath, false, includeAllFiles);
+        }
+      );
     } catch (err) {
       handleError(err);
-    } finally {
-      setBusy(false);
+      throw err;
     }
   };
 
@@ -915,9 +1023,14 @@ export default function App() {
                 });
                 if (!ok) return;
                 try {
-                  await api.revert(wcPath, revertableTargets, true);
-                  notify(dict.toast.reverted, "success");
-                  await refreshWc(wcPath, false, includeAllFiles);
+                  await runTrackedOp(
+                    { kind: "revert", label: dict.loading.reverting, blocking: true },
+                    async () => {
+                      await api.revert(wcPath, revertableTargets, true);
+                      notify(dict.toast.reverted, "success");
+                      await refreshWc(wcPath, false, includeAllFiles);
+                    }
+                  );
                 } catch (err) {
                   handleError(err);
                 }
@@ -937,8 +1050,13 @@ export default function App() {
               icon: <Plus size={13} />,
               onClick: async () => {
                 try {
-                  await api.add(wcPath, unversionedTargets, false, true);
-                  await refreshWc(wcPath, false, includeAllFiles);
+                  await runTrackedOp(
+                    { kind: "add", label: dict.loading.adding, blocking: true },
+                    async () => {
+                      await api.add(wcPath, unversionedTargets, false, true);
+                      await refreshWc(wcPath, false, includeAllFiles);
+                    }
+                  );
                 } catch (err) {
                   handleError(err);
                 }
@@ -950,16 +1068,21 @@ export default function App() {
               icon: <SlidersHorizontal size={13} />,
               onClick: async () => {
                 try {
-                  for (const rel of unversionedTargets) {
-                    const dirRel = parentDir(rel);
-                    const dirFull = dirRel ? joinPath(wcPath, dirRel) : wcPath;
-                    const pattern = baseName(rel);
-                    if (pattern) {
-                      await api.addToIgnore(dirFull, pattern);
+                  await runTrackedOp(
+                    { kind: "ignore", label: dict.loading.ignoring, blocking: true },
+                    async () => {
+                      for (const rel of unversionedTargets) {
+                        const dirRel = parentDir(rel);
+                        const dirFull = dirRel ? joinPath(wcPath, dirRel) : wcPath;
+                        const pattern = baseName(rel);
+                        if (pattern) {
+                          await api.addToIgnore(dirFull, pattern);
+                        }
+                      }
+                      notify(dict.status.ctxIgnoreDone, "success");
+                      await refreshWc(wcPath, false, includeAllFiles);
                     }
-                  }
-                  notify(dict.status.ctxIgnoreDone, "success");
-                  await refreshWc(wcPath, false, includeAllFiles);
+                  );
                 } catch (err) {
                   handleError(err);
                 }
@@ -989,8 +1112,13 @@ export default function App() {
                 const dst = res?.dst?.trim();
                 if (!dst || dst === entry.relPath) return;
                 try {
-                  await api.move(wcPath, entry.relPath, dst);
-                  await refreshWc(wcPath, false, includeAllFiles);
+                  await runTrackedOp(
+                    { kind: "rename", label: dict.loading.renaming, blocking: true },
+                    async () => {
+                      await api.move(wcPath, entry.relPath, dst);
+                      await refreshWc(wcPath, false, includeAllFiles);
+                    }
+                  );
                 } catch (err) {
                   handleError(err);
                 }
@@ -1014,8 +1142,13 @@ export default function App() {
                 });
                 if (!ok) return;
                 try {
-                  await api.delete(wcPath, deletableTrackedTargets, false, false);
-                  await refreshWc(wcPath, false, includeAllFiles);
+                  await runTrackedOp(
+                    { kind: "delete", label: dict.loading.deleting, blocking: true },
+                    async () => {
+                      await api.delete(wcPath, deletableTrackedTargets, false, false);
+                      await refreshWc(wcPath, false, includeAllFiles);
+                    }
+                  );
                 } catch (err) {
                   handleError(err);
                 }
@@ -1031,8 +1164,13 @@ export default function App() {
               icon: <Trash2 size={13} />,
               onClick: async () => {
                 try {
-                  await api.delete(wcPath, keepLocalDeletableTargets, true, false);
-                  await refreshWc(wcPath, false, includeAllFiles);
+                  await runTrackedOp(
+                    { kind: "delete", label: dict.loading.deleting, blocking: true },
+                    async () => {
+                      await api.delete(wcPath, keepLocalDeletableTargets, true, false);
+                      await refreshWc(wcPath, false, includeAllFiles);
+                    }
+                  );
                 } catch (err) {
                   handleError(err);
                 }
@@ -1065,8 +1203,13 @@ export default function App() {
                 const name = res?.name?.trim();
                 if (!name) return;
                 try {
-                  await api.changelistAdd(wcPath, name, changelistableTargets);
-                  await refreshWc(wcPath, false, includeAllFiles);
+                  await runTrackedOp(
+                    { kind: "changelist", label: dict.loading.updatingChangelist, blocking: true },
+                    async () => {
+                      await api.changelistAdd(wcPath, name, changelistableTargets);
+                      await refreshWc(wcPath, false, includeAllFiles);
+                    }
+                  );
                 } catch (err) {
                   handleError(err);
                 }
@@ -1082,8 +1225,13 @@ export default function App() {
               icon: <XCircle size={13} />,
               onClick: async () => {
                 try {
-                  await api.changelistRemove(wcPath, inChangelistTargets);
-                  await refreshWc(wcPath, false, includeAllFiles);
+                  await runTrackedOp(
+                    { kind: "changelist", label: dict.loading.updatingChangelist, blocking: true },
+                    async () => {
+                      await api.changelistRemove(wcPath, inChangelistTargets);
+                      await refreshWc(wcPath, false, includeAllFiles);
+                    }
+                  );
                 } catch (err) {
                   handleError(err);
                 }
@@ -1100,8 +1248,13 @@ export default function App() {
                   icon: <Unlock size={13} />,
                   onClick: async () => {
                     try {
-                      await api.unlock(wcPath, lockableTargets, false);
-                      await refreshWc(wcPath, false, includeAllFiles);
+                      await runTrackedOp(
+                        { kind: "unlock", label: dict.loading.unlocking, blocking: true },
+                        async () => {
+                          await api.unlock(wcPath, lockableTargets, false);
+                          await refreshWc(wcPath, false, includeAllFiles);
+                        }
+                      );
                     } catch (err) {
                       handleError(err);
                     }
@@ -1124,8 +1277,13 @@ export default function App() {
                     });
                     if (!res) return;
                     try {
-                      await api.lock(wcPath, lockableTargets, res.msg ?? "", false);
-                      await refreshWc(wcPath, false, includeAllFiles);
+                      await runTrackedOp(
+                        { kind: "lock", label: dict.loading.locking, blocking: true },
+                        async () => {
+                          await api.lock(wcPath, lockableTargets, res.msg ?? "", false);
+                          await refreshWc(wcPath, false, includeAllFiles);
+                        }
+                      );
                     } catch (err) {
                       handleError(err);
                     }
@@ -1418,6 +1576,8 @@ export default function App() {
         incomingCount={incomingCount}
         runningCount={activeTasks.size}
         busy={busy}
+        activeOpKind={primaryOp?.kind ?? null}
+        activeOpLabel={primaryOp?.label ?? null}
         activityOpen={activityOpen}
         lang={lang}
         theme={theme}
@@ -1694,6 +1854,7 @@ export default function App() {
             height={activityHeight}
             events={activityEvents}
             activeTaskIds={Array.from(activeTasks)}
+            activeOpLabel={primaryOp?.label ?? null}
             onClear={() => setActivityEvents([])}
             onCancelTask={(id) => void api.cancelTask(id)}
             onClose={() => setActivityOpen(false)}
@@ -1707,6 +1868,23 @@ export default function App() {
           y={contextMenu.y}
           items={contextMenu.items}
           onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      {/* Global progress overlay for blocking workspace operations (when no modal/dialog/auth is active) */}
+      {primaryBlockingOp && !modal && !authModal && !dialogModal && (
+        <GlobalProgressOverlay
+          dict={dict}
+          label={primaryBlockingOp.label}
+          detail={latestActivityLine}
+          startedAt={primaryBlockingOp.startedAt}
+          cancellable={Boolean(primaryBlockingOp.taskId)}
+          onCancel={
+            primaryBlockingOp.taskId
+              ? () => void api.cancelTask(primaryBlockingOp.taskId!)
+              : undefined
+          }
+          onShowConsole={() => setActivityOpen(true)}
         />
       )}
 
@@ -1726,6 +1904,10 @@ export default function App() {
           initialUrl={modal.initialUrl || activeRepoUrl || ""}
           defaultStorePristine={config?.settings.defaultStorePristine}
           defaultCompat={config?.settings.defaultCompatibleVersion}
+          liveDetail={latestActivityLine}
+          onCancelTask={
+            primaryOp?.taskId ? () => void api.cancelTask(primaryOp.taskId!) : undefined
+          }
           onSubmit={handleCheckout}
           onClose={() => setModal(null)}
         />
@@ -1737,6 +1919,10 @@ export default function App() {
           entries={statusEntries}
           preselected={selectedPaths}
           recentMessages={config?.recentCommitMessages ?? []}
+          liveDetail={latestActivityLine}
+          onCancelTask={
+            primaryOp?.taskId ? () => void api.cancelTask(primaryOp.taskId!) : undefined
+          }
           onSubmit={handleCommit}
           onClose={() => setModal(null)}
         />
@@ -1747,6 +1933,7 @@ export default function App() {
           dict={dict}
           sourceUrl={modal.sourceUrl}
           revision={modal.revision}
+          liveDetail={latestActivityLine}
           onSubmit={handleBranchTag}
           onClose={() => setModal(null)}
         />
@@ -1758,6 +1945,10 @@ export default function App() {
           wcPath={activeWcPath}
           currentUrl={activeWcInfo.url}
           initialRevRange={modal.initialRevRange}
+          liveDetail={latestActivityLine}
+          onCancelTask={
+            primaryOp?.taskId ? () => void api.cancelTask(primaryOp.taskId!) : undefined
+          }
           onRun={handleMerge}
           onClose={() => setModal(null)}
         />
@@ -1769,6 +1960,10 @@ export default function App() {
           mode={modal.type}
           currentUrl={activeWcInfo.url}
           repoRoot={activeWcInfo.repoRoot}
+          liveDetail={latestActivityLine}
+          onCancelTask={
+            primaryOp?.taskId ? () => void api.cancelTask(primaryOp.taskId!) : undefined
+          }
           onSwitch={handleSwitch}
           onRelocate={handleRelocate}
           onClose={() => setModal(null)}
@@ -1782,6 +1977,7 @@ export default function App() {
           initialTab={modal.tab}
           svnVersion={svnVersion}
           currentFormat={activeWcInfo?.wcFormat}
+          liveDetail={latestActivityLine}
           onCleanup={handleCleanup}
           onUpgrade={handleUpgrade}
           onClose={() => setModal(null)}
@@ -1794,10 +1990,16 @@ export default function App() {
           paths={modal.paths}
           onResolve={async (accept) => {
             try {
-              await api.resolve(activeWcPath, modal.paths, accept);
-              await refreshWc(activeWcPath, false, includeAllFiles);
+              await runTrackedOp(
+                { kind: "resolve", label: dict.loading.resolving, blocking: false },
+                async () => {
+                  await api.resolve(activeWcPath, modal.paths, accept);
+                  await refreshWc(activeWcPath, false, includeAllFiles);
+                }
+              );
             } catch (err) {
               handleError(err);
+              throw err;
             }
           }}
           onClose={() => setModal(null)}
@@ -1810,12 +2012,21 @@ export default function App() {
           mode={modal.type}
           defaultSource={modal.type === "export" ? modal.source || activeWcInfo?.url || activeWcPath || "" : ""}
           defaultRevision={modal.type === "export" ? modal.revision || "HEAD" : "HEAD"}
+          liveDetail={latestActivityLine}
+          onCancelTask={
+            primaryOp?.taskId ? () => void api.cancelTask(primaryOp.taskId!) : undefined
+          }
           onCreatePatch={
             activeWcPath
               ? async (out) => {
                   try {
-                    await api.createPatch(activeWcPath, Array.from(selectedPaths), out);
-                    notify(dict.toast.patchSaved, "success");
+                    await runTrackedOp(
+                      { kind: "patch", label: dict.loading.creatingPatch, blocking: false },
+                      async () => {
+                        await api.createPatch(activeWcPath, Array.from(selectedPaths), out);
+                        notify(dict.toast.patchSaved, "success");
+                      }
+                    );
                   } catch (err) {
                     handleError(err);
                     throw err;
@@ -1827,9 +2038,14 @@ export default function App() {
             activeWcPath
               ? async (patchFile, dryRun) => {
                   try {
-                    const res = await api.applyPatch(activeWcPath, patchFile, dryRun);
-                    notify(`${dict.toast.patchApplied}: ${res.lines[0] || "OK"}`, "success");
-                    if (!dryRun) await refreshWc(activeWcPath, false, includeAllFiles);
+                    await runTrackedOp(
+                      { kind: "patch", label: dict.loading.applyingPatch, blocking: false },
+                      async () => {
+                        const res = await api.applyPatch(activeWcPath, patchFile, dryRun);
+                        notify(`${dict.toast.patchApplied}: ${res.lines[0] || "OK"}`, "success");
+                        if (!dryRun) await refreshWc(activeWcPath, false, includeAllFiles);
+                      }
+                    );
                   } catch (err) {
                     handleError(err);
                     throw err;
@@ -1838,9 +2054,15 @@ export default function App() {
               : undefined
           }
           onExport={async (src, dst, rev, force) => {
+            const taskId = crypto.randomUUID();
             try {
-              await api.exportCopy(src, dst, rev, force);
-              notify(dict.toast.exported, "success");
+              await runTrackedOp(
+                { kind: "export", label: dict.loading.exporting, blocking: false, taskId },
+                async () => {
+                  await api.exportCopy(src, dst, rev, force, null, taskId);
+                  notify(dict.toast.exported, "success");
+                }
+              );
             } catch (err) {
               handleError(err);
               throw err;

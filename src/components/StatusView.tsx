@@ -14,6 +14,7 @@ import type { I18nDict } from "../i18n/zh";
 import type { DiffResult, ImageDiffData, StatusEntry } from "../types/svn";
 import { isCommitableStatus, parentDir, statusCodeChar, statusCssClass } from "../lib/format";
 import { DiffViewer } from "./DiffViewer";
+import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
 export type StatusFilter =
   | "all"
@@ -254,7 +255,7 @@ export function StatusView({
 
   const handleQuickCommit = async () => {
     const msg = quickMsg.trim();
-    if (!msg || commitableSelected.length === 0) return;
+    if (committing || !msg || commitableSelected.length === 0) return;
     setCommitting(true);
     try {
       await onQuickCommit(msg, commitableSelected);
@@ -392,9 +393,10 @@ export function StatusView({
       <div className="split-h">
         {/* Left: Status Table or Tree */}
         <div style={{ width: `${splitPct}%`, display: "flex", flexDirection: "column", minWidth: 260, overflow: "hidden", borderRight: "1px solid var(--border-subtle)" }}>
+          {loading && entries.length > 0 && <IndeterminateBar subtle />}
           <div className="list-scroll">
             {loading && entries.length === 0 ? (
-              <div className="empty-state">{dict.common.loading}</div>
+              <ViewSkeleton variant="table" label={dict.loading.refreshing} rows={8} />
             ) : filtered.length === 0 ? (
               <div className="empty-state">
                 <strong>{dict.status.noChanges}</strong>
@@ -512,6 +514,7 @@ export function StatusView({
               rows={2}
               placeholder={dict.status.quickCommitPlaceholder}
               value={quickMsg}
+              disabled={committing}
               onChange={(e) => setQuickMsg(e.target.value)}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -526,9 +529,11 @@ export function StatusView({
               disabled={committing || !quickMsg.trim() || commitableSelected.length === 0}
               onClick={() => void handleQuickCommit()}
             >
-              <Send size={13} />
+              {committing ? <Spinner size={13} /> : <Send size={13} />}
               <span>
-                {dict.status.quickCommitBtn} ({commitableSelected.length})
+                {committing
+                  ? dict.loading.committing
+                  : `${dict.status.quickCommitBtn} (${commitableSelected.length})`}
               </span>
             </button>
           </div>

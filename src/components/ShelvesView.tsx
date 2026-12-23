@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Archive, ArchiveRestore, Play, Trash2 } from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
 import type { DiffResult, ShelfItem } from "../types/svn";
@@ -7,6 +7,7 @@ import { formatShortDate } from "../lib/format";
 import { api } from "../lib/tauri";
 import { confirmDialog } from "../lib/dialog";
 import { DiffViewer } from "./DiffViewer";
+import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
 interface ShelvesViewProps {
   dict: I18nDict;
@@ -20,12 +21,17 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
   const [shelves, setShelves] = useState<ShelfItem[]>([]);
   const [selected, setSelected] = useState<ShelfItem | null>(null);
   const [diff, setDiff] = useState<DiffResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [message, setMessage] = useState("");
   const [revertAfter, setRevertAfter] = useState(true);
   const [showForm, setShowForm] = useState(false);
+  const diffReqIdRef = useRef(0);
 
   const load = async () => {
+    setLoading(true);
     try {
       const list = await api.shelfList(wcPath);
       setShelves(list);
@@ -35,6 +41,8 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
       }
     } catch (err) {
       onError(err);
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -44,17 +52,29 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
   }, [wcPath]);
 
   const selectShelf = async (item: ShelfItem) => {
+    diffReqIdRef.current += 1;
+    const reqId = diffReqIdRef.current;
     setSelected(item);
+    setDiffLoading(true);
     try {
       const d = await api.shelfDiff(item.id);
+      if (reqId !== diffReqIdRef.current) return;
       setDiff(d);
     } catch (err) {
-      onError(err);
+      if (reqId === diffReqIdRef.current) {
+        onError(err);
+      }
+    } finally {
+      if (reqId === diffReqIdRef.current) {
+        setDiffLoading(false);
+      }
     }
   };
 
   const handleCreate = async () => {
+    if (busyAction) return;
     const shelfName = name.trim() || `Shelf ${new Date().toLocaleTimeString()}`;
+    setBusyAction("create");
     try {
       const created = await api.shelfCreate(wcPath, shelfName, message.trim(), revertAfter);
       setName("");
@@ -66,20 +86,28 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
       onChanged();
     } catch (err) {
       onError(err);
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handleApply = async (item: ShelfItem) => {
+    if (busyAction) return;
+    setBusyAction(`apply:${item.id}`);
     try {
       await api.shelfApply(item.id);
       onNotify(dict.toast.shelfApplied, "success");
       onChanged();
     } catch (err) {
       onError(err);
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handlePop = async (item: ShelfItem) => {
+    if (busyAction) return;
+    setBusyAction(`pop:${item.id}`);
     try {
       await api.shelfPop(item.id);
       onNotify(dict.toast.shelfApplied, "success");
@@ -89,10 +117,13 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
       onChanged();
     } catch (err) {
       onError(err);
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handleDrop = async (item: ShelfItem) => {
+    if (busyAction) return;
     const ok = await confirmDialog({
       title: dict.shelves.dropBtn,
       message: fmt(dict.shelves.confirmDrop, { name: item.name }),
@@ -100,6 +131,7 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
       danger: true,
     });
     if (!ok) return;
+    setBusyAction(`drop:${item.id}`);
     try {
       await api.shelfDrop(item.id);
       if (selected?.id === item.id) {
@@ -109,6 +141,8 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
       await load();
     } catch (err) {
       onError(err);
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -119,30 +153,33 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
           <strong>{dict.shelves.title}</strong>
           <span style={{ color: "var(--text-tertiary)", fontSize: 12 }}>{dict.shelves.desc}</span>
         </div>
-        <button className="btn sm primary" onClick={() => setShowForm((v) => !v)}>
+        <button className="btn sm primary" disabled={Boolean(busyAction)} onClick={() => setShowForm((v) => !v)}>
           <Archive size={13} />
           {dict.shelves.shelveBtn}
         </button>
       </div>
 
+      {(loading && shelves.length > 0) || busyAction ? <IndeterminateBar subtle /> : null}
+
       {showForm && (
         <div style={{ padding: 12, background: "var(--bg-surface-alt)", borderBottom: "1px solid var(--border-subtle)", display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
           <div className="form-field" style={{ width: 210 }}>
             <label className="form-label">{dict.shelves.nameLabel}</label>
-            <input className="input sm" value={name} onChange={(e) => setName(e.target.value)} placeholder="WIP feature" />
+            <input className="input sm" value={name} disabled={busyAction === "create"} onChange={(e) => setName(e.target.value)} placeholder="WIP feature" />
           </div>
           <div className="form-field" style={{ flex: 1, minWidth: 200 }}>
             <label className="form-label">{dict.shelves.messageLabel}</label>
-            <input className="input sm" value={message} onChange={(e) => setMessage(e.target.value)} />
+            <input className="input sm" value={message} disabled={busyAction === "create"} onChange={(e) => setMessage(e.target.value)} />
           </div>
           <label className="checkbox-row" style={{ height: 28 }}>
-            <input type="checkbox" checked={revertAfter} onChange={(e) => setRevertAfter(e.target.checked)} />
+            <input type="checkbox" checked={revertAfter} disabled={busyAction === "create"} onChange={(e) => setRevertAfter(e.target.checked)} />
             {dict.shelves.revertAfter}
           </label>
-          <button className="btn sm primary" onClick={() => void handleCreate()}>
-            {dict.common.save}
+          <button className="btn sm primary" disabled={Boolean(busyAction)} onClick={() => void handleCreate()}>
+            {busyAction === "create" && <Spinner size={12} />}
+            <span>{busyAction === "create" ? dict.loading.shelving : dict.common.save}</span>
           </button>
-          <button className="btn sm" onClick={() => setShowForm(false)}>
+          <button className="btn sm" disabled={busyAction === "create"} onClick={() => setShowForm(false)}>
             {dict.common.cancel}
           </button>
         </div>
@@ -150,7 +187,9 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
 
       <div className="split-h">
         <div className="list-scroll" style={{ width: 350, flexShrink: 0, borderRight: "1px solid var(--border-subtle)" }}>
-          {shelves.length === 0 ? (
+          {loading && shelves.length === 0 ? (
+            <ViewSkeleton variant="table" label={dict.loading.loadingShelves} rows={5} />
+          ) : shelves.length === 0 ? (
             <div className="empty-state">
               <Archive size={22} />
               <span>{dict.shelves.empty}</span>
@@ -176,16 +215,16 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
                   <span>{s.files.length} files</span>
                 </div>
                 <div style={{ display: "flex", gap: 5, marginTop: 2 }} onClick={(e) => e.stopPropagation()}>
-                  <button className="btn sm" onClick={() => void handleApply(s)}>
-                    <Play size={11} />
-                    {dict.shelves.applyBtn}
+                  <button className="btn sm" disabled={Boolean(busyAction)} onClick={() => void handleApply(s)}>
+                    {busyAction === `apply:${s.id}` ? <Spinner size={11} /> : <Play size={11} />}
+                    {busyAction === `apply:${s.id}` ? dict.loading.applyingShelf : dict.shelves.applyBtn}
                   </button>
-                  <button className="btn sm primary" onClick={() => void handlePop(s)}>
-                    <ArchiveRestore size={11} />
-                    {dict.shelves.popBtn}
+                  <button className="btn sm primary" disabled={Boolean(busyAction)} onClick={() => void handlePop(s)}>
+                    {busyAction === `pop:${s.id}` ? <Spinner size={11} /> : <ArchiveRestore size={11} />}
+                    {busyAction === `pop:${s.id}` ? dict.loading.applyingShelf : dict.shelves.popBtn}
                   </button>
-                  <button className="btn sm danger" onClick={() => void handleDrop(s)}>
-                    <Trash2 size={11} />
+                  <button className="btn sm danger" disabled={Boolean(busyAction)} onClick={() => void handleDrop(s)}>
+                    {busyAction === `drop:${s.id}` ? <Spinner size={11} /> : <Trash2 size={11} />}
                   </button>
                 </div>
               </div>
@@ -196,6 +235,7 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
         <DiffViewer
           dict={dict}
           diff={diff}
+          loading={diffLoading}
           ignoreWhitespace={false}
           emptyLabel={dict.shelves.previewHint}
         />

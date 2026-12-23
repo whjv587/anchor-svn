@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Database, FolderOpen, X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import type { CheckoutOptions, SvnVersionInfo } from "../../types/svn";
+import { ModalProgressStrip, Spinner } from "../LoadingUI";
 
 interface CheckoutModalProps {
   dict: I18nDict;
@@ -10,6 +11,8 @@ interface CheckoutModalProps {
   initialUrl?: string;
   defaultStorePristine?: boolean | null;
   defaultCompat?: string | null;
+  liveDetail?: string | null;
+  onCancelTask?: () => void;
   onSubmit: (opts: CheckoutOptions) => Promise<void>;
   onClose: () => void;
 }
@@ -20,6 +23,8 @@ export function CheckoutModal({
   initialUrl = "",
   defaultStorePristine,
   defaultCompat,
+  liveDetail,
+  onCancelTask,
   onSubmit,
   onClose,
 }: CheckoutModalProps) {
@@ -38,7 +43,7 @@ export function CheckoutModal({
   };
 
   const handleSubmit = async () => {
-    if (!url.trim() || !targetDir.trim()) return;
+    if (submitting || !url.trim() || !targetDir.trim()) return;
     setSubmitting(true);
     try {
       await onSubmit({
@@ -59,12 +64,21 @@ export function CheckoutModal({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={() => !submitting && onClose()}>
       <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>{dict.modals.checkout.title}</h2>
-          <button className="mini-icon-btn" onClick={onClose}><X size={16} /></button>
+          <button className="mini-icon-btn" disabled={submitting} onClick={onClose}><X size={16} /></button>
         </div>
+
+        {submitting && (
+          <ModalProgressStrip
+            label={dict.loading.checkingOut}
+            detail={liveDetail}
+            cancelLabel={dict.activity.cancel}
+            onCancel={onCancelTask}
+          />
+        )}
 
         <div className="modal-body">
           <div className="form-field">
@@ -73,6 +87,7 @@ export function CheckoutModal({
               className="input mono"
               placeholder="https://svn.example.com/repo/trunk or file:///..."
               value={url}
+              disabled={submitting}
               onChange={(e) => setUrl(e.target.value)}
               autoFocus
             />
@@ -86,9 +101,10 @@ export function CheckoutModal({
                 style={{ flex: 1 }}
                 placeholder="/Users/.../project"
                 value={targetDir}
+                disabled={submitting}
                 onChange={(e) => setTargetDir(e.target.value)}
               />
-              <button className="btn" onClick={() => void pickDir()}>
+              <button className="btn" disabled={submitting} onClick={() => void pickDir()}>
                 <FolderOpen size={14} />
                 {dict.common.browse}
               </button>
@@ -98,11 +114,11 @@ export function CheckoutModal({
           <div className="form-grid-2">
             <div className="form-field">
               <label className="form-label">{dict.common.revision}</label>
-              <input className="input mono" value={revision} onChange={(e) => setRevision(e.target.value)} />
+              <input className="input mono" value={revision} disabled={submitting} onChange={(e) => setRevision(e.target.value)} />
             </div>
             <div className="form-field">
               <label className="form-label">{dict.modals.checkout.depth}</label>
-              <select className="select" value={depth} onChange={(e) => setDepth(e.target.value)}>
+              <select className="select" value={depth} disabled={submitting} onChange={(e) => setDepth(e.target.value)}>
                 <option value="infinity">infinity (完整递归)</option>
                 <option value="immediates">immediates (仅直接子项)</option>
                 <option value="files">files (仅文件)</option>
@@ -115,6 +131,7 @@ export function CheckoutModal({
             <input
               type="checkbox"
               checked={ignoreExternals}
+              disabled={submitting}
               onChange={(e) => setIgnoreExternals(e.target.checked)}
             />
             {dict.modals.checkout.ignoreExternals}
@@ -134,7 +151,7 @@ export function CheckoutModal({
               <input
                 type="checkbox"
                 checked={pristinesOnDemand}
-                disabled={svnVersion ? !svnVersion.supportsStorePristine : false}
+                disabled={submitting || (svnVersion ? !svnVersion.supportsStorePristine : false)}
                 onChange={(e) => {
                   setPristinesOnDemand(e.target.checked);
                   if (e.target.checked) setCompatVersion("1.15");
@@ -149,7 +166,7 @@ export function CheckoutModal({
               <select
                 className="select"
                 value={pristinesOnDemand ? (svnVersion?.supportedCompatibleVersions?.[0] || "1.15") : compatVersion}
-                disabled={pristinesOnDemand || (svnVersion ? !svnVersion.supportsCompatibleVersion : false)}
+                disabled={submitting || pristinesOnDemand || (svnVersion ? !svnVersion.supportsCompatibleVersion : false)}
                 onChange={(e) => setCompatVersion(e.target.value)}
               >
                 <option value="">{dict.modals.checkout.compatDefault}</option>
@@ -176,13 +193,14 @@ export function CheckoutModal({
         </div>
 
         <div className="modal-footer">
-          <button className="btn" onClick={onClose}>{dict.common.cancel}</button>
+          <button className="btn" disabled={submitting} onClick={onClose}>{dict.common.cancel}</button>
           <button
             className="btn primary"
             disabled={submitting || !url.trim() || !targetDir.trim()}
             onClick={() => void handleSubmit()}
           >
-            {submitting ? dict.common.loading : dict.modals.checkout.submit}
+            {submitting && <Spinner size={13} />}
+            <span>{submitting ? dict.loading.checkingOut : dict.modals.checkout.submit}</span>
           </button>
         </div>
       </div>

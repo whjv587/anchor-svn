@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
-import { Plus, SlidersHorizontal, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Plus, RefreshCw, SlidersHorizontal, Trash2 } from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
 import type { PropertyItem } from "../types/svn";
 import { joinPath } from "../lib/format";
 import { api } from "../lib/tauri";
+import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
 interface PropertiesViewProps {
   dict: I18nDict;
@@ -36,18 +37,28 @@ export function PropertiesView({
   const [propName, setPropName] = useState("svn:ignore");
   const [propValue, setPropValue] = useState("");
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
 
   const fullTarget = () => (relPath.trim() ? joinPath(wcPath, relPath.trim()) : wcPath);
 
   const load = async () => {
+    reqIdRef.current += 1;
+    const reqId = reqIdRef.current;
     setLoading(true);
     try {
       const list = await api.proplist(fullTarget(), recursive);
+      if (reqId !== reqIdRef.current) return;
       setItems(list);
     } catch (err) {
-      onError(err);
+      if (reqId === reqIdRef.current) {
+        onError(err);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -61,23 +72,31 @@ export function PropertiesView({
   }, [wcPath, relPath, recursive]);
 
   const handleSave = async () => {
-    if (!propName.trim()) return;
+    if (saving || !propName.trim()) return;
+    setSaving(true);
     try {
       await api.propset(fullTarget(), propName.trim(), propValue);
       onNotify(`${propName.trim()} saved`, "success");
       await load();
     } catch (err) {
       onError(err);
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleDelete = async (target: string, name: string) => {
+    const key = `${target}::${name}`;
+    if (deletingKey) return;
+    setDeletingKey(key);
     try {
       await api.propdel(target, name);
       onNotify(`${name} deleted`, "info");
       await load();
     } catch (err) {
       onError(err);
+    } finally {
+      setDeletingKey(null);
     }
   };
 
@@ -93,18 +112,23 @@ export function PropertiesView({
             onChange={(e) => setRelPath(e.target.value)}
           />
           <label className="checkbox-row" style={{ fontSize: 11.8, color: "var(--text-secondary)" }}>
-            <input type="checkbox" checked={recursive} onChange={(e) => setRecursive(e.target.checked)} />
+            <input type="checkbox" checked={recursive} disabled={loading} onChange={(e) => setRecursive(e.target.checked)} />
             {dict.props.recursive}
           </label>
           <button className="btn sm" onClick={() => void load()} disabled={loading}>
-            {dict.common.refresh}
+            <RefreshCw size={12} className={loading ? "spin" : ""} />
+            <span>{dict.common.refresh}</span>
           </button>
         </div>
       </div>
 
+      {loading && items.length > 0 && <IndeterminateBar subtle />}
+
       <div className="split-h">
         <div className="list-scroll" style={{ flex: 1, borderRight: "1px solid var(--border-subtle)" }}>
-          {items.length === 0 ? (
+          {loading && items.length === 0 ? (
+            <ViewSkeleton variant="table" label={dict.loading.loadingProps} rows={6} />
+          ) : items.length === 0 ? (
             <div className="empty-state">
               <SlidersHorizontal size={22} />
               <span>{dict.props.noProps}</span>
@@ -120,38 +144,43 @@ export function PropertiesView({
                 </tr>
               </thead>
               <tbody>
-                {items.map((it, idx) => (
-                  <tr
-                    key={`${it.target}-${it.name}-${idx}`}
-                    className="row-item"
-                    onClick={() => {
-                      setPropName(it.name);
-                      setPropValue(it.value);
-                    }}
-                  >
-                    <td className="mono" style={{ fontWeight: 600, color: "var(--accent-text)" }}>
-                      {it.name}
-                    </td>
-                    <td className="mono" style={{ whiteSpace: "pre-wrap", fontSize: 11.5 }}>
-                      {it.value}
-                    </td>
-                    <td className="mono" style={{ fontSize: 11, color: "var(--text-tertiary)" }}>
-                      {it.target === wcPath ? "." : it.target.replace(wcPath, "").replace(/^[\\/]/, "")}
-                    </td>
-                    <td>
-                      <button
-                        className="mini-icon-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleDelete(it.target, it.name);
-                        }}
-                        title={dict.common.delete}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {items.map((it, idx) => {
+                  const key = `${it.target}::${it.name}`;
+                  const isDeleting = deletingKey === key;
+                  return (
+                    <tr
+                      key={`${it.target}-${it.name}-${idx}`}
+                      className="row-item"
+                      onClick={() => {
+                        setPropName(it.name);
+                        setPropValue(it.value);
+                      }}
+                    >
+                      <td className="mono" style={{ fontWeight: 600, color: "var(--accent-text)" }}>
+                        {it.name}
+                      </td>
+                      <td className="mono" style={{ whiteSpace: "pre-wrap", fontSize: 11.5 }}>
+                        {it.value}
+                      </td>
+                      <td className="mono" style={{ fontSize: 11, color: "var(--text-tertiary)" }}>
+                        {it.target === wcPath ? "." : it.target.replace(wcPath, "").replace(/^[\\/]/, "")}
+                      </td>
+                      <td>
+                        <button
+                          className="mini-icon-btn"
+                          disabled={Boolean(deletingKey)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDelete(it.target, it.name);
+                          }}
+                          title={dict.common.delete}
+                        >
+                          {isDeleting ? <Spinner size={13} /> : <Trash2 size={13} />}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
@@ -189,9 +218,9 @@ export function PropertiesView({
             />
           </div>
 
-          <button className="btn primary" onClick={() => void handleSave()} disabled={!propName.trim()}>
-            <Plus size={13} />
-            {dict.common.save}
+          <button className="btn primary" onClick={() => void handleSave()} disabled={saving || !propName.trim()}>
+            {saving ? <Spinner size={13} /> : <Plus size={13} />}
+            <span>{saving ? dict.loading.savingProp : dict.common.save}</span>
           </button>
         </div>
       </div>

@@ -1,12 +1,15 @@
 import { useState } from "react";
 import { X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
+import { ModalProgressStrip, Spinner } from "../LoadingUI";
 
 interface SwitchRelocateModalProps {
   dict: I18nDict;
   mode: "switch" | "relocate";
   currentUrl: string;
   repoRoot: string;
+  liveDetail?: string | null;
+  onCancelTask?: () => void;
   onSwitch: (url: string, revision: string | null, ignoreAncestry: boolean) => Promise<void>;
   onRelocate: (fromUrl: string, toUrl: string) => Promise<void>;
   onClose: () => void;
@@ -17,6 +20,8 @@ export function SwitchRelocateModal({
   mode,
   currentUrl,
   repoRoot,
+  liveDetail,
+  onCancelTask,
   onSwitch,
   onRelocate,
   onClose,
@@ -27,7 +32,10 @@ export function SwitchRelocateModal({
   const [ignoreAncestry, setIgnoreAncestry] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const loadingLabel = mode === "switch" ? dict.loading.switching : dict.loading.relocating;
+
   const handleSubmit = async () => {
+    if (busy || !toUrl.trim()) return;
     setBusy(true);
     try {
       if (mode === "switch") {
@@ -44,7 +52,7 @@ export function SwitchRelocateModal({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={() => !busy && onClose()}>
       <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>
@@ -52,32 +60,42 @@ export function SwitchRelocateModal({
               ? dict.modals.switchRelocate.switchTitle
               : dict.modals.switchRelocate.relocateTitle}
           </h2>
-          <button className="mini-icon-btn" onClick={onClose}><X size={16} /></button>
+          <button className="mini-icon-btn" disabled={busy} onClick={onClose}><X size={16} /></button>
         </div>
+
+        {busy && (
+          <ModalProgressStrip
+            label={loadingLabel}
+            detail={liveDetail}
+            cancelLabel={dict.activity.cancel}
+            onCancel={mode === "switch" ? onCancelTask : undefined}
+          />
+        )}
 
         <div className="modal-body">
           {mode === "relocate" && (
             <div className="form-field">
               <label className="form-label">{dict.modals.switchRelocate.fromUrl}</label>
-              <input className="input mono" value={fromUrl} onChange={(e) => setFromUrl(e.target.value)} />
+              <input className="input mono" value={fromUrl} disabled={busy} onChange={(e) => setFromUrl(e.target.value)} />
             </div>
           )}
 
           <div className="form-field">
             <label className="form-label">{dict.modals.switchRelocate.toUrl}</label>
-            <input className="input mono" value={toUrl} onChange={(e) => setToUrl(e.target.value)} autoFocus />
+            <input className="input mono" value={toUrl} disabled={busy} onChange={(e) => setToUrl(e.target.value)} autoFocus />
           </div>
 
           {mode === "switch" && (
             <>
               <div className="form-field">
                 <label className="form-label">{dict.common.revision}</label>
-                <input className="input mono" value={revision} onChange={(e) => setRevision(e.target.value)} />
+                <input className="input mono" value={revision} disabled={busy} onChange={(e) => setRevision(e.target.value)} />
               </div>
               <label className="checkbox-row">
                 <input
                   type="checkbox"
                   checked={ignoreAncestry}
+                  disabled={busy}
                   onChange={(e) => setIgnoreAncestry(e.target.checked)}
                 />
                 {dict.modals.switchRelocate.ignoreAncestry}
@@ -87,11 +105,16 @@ export function SwitchRelocateModal({
         </div>
 
         <div className="modal-footer">
-          <button className="btn" onClick={onClose}>{dict.common.cancel}</button>
+          <button className="btn" disabled={busy} onClick={onClose}>{dict.common.cancel}</button>
           <button className="btn primary" disabled={busy || !toUrl.trim()} onClick={() => void handleSubmit()}>
-            {mode === "switch"
-              ? dict.modals.switchRelocate.submitSwitch
-              : dict.modals.switchRelocate.submitRelocate}
+            {busy && <Spinner size={13} />}
+            <span>
+              {busy
+                ? loadingLabel
+                : mode === "switch"
+                ? dict.modals.switchRelocate.submitSwitch
+                : dict.modals.switchRelocate.submitRelocate}
+            </span>
           </button>
         </div>
       </div>

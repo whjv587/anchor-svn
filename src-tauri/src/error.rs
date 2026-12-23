@@ -173,7 +173,12 @@ fn extract_realm(stderr: &str) -> Option<String> {
             return Some(line.to_string());
         }
     }
-    None
+    // Under --non-interactive, SVN often omits the "Authentication realm:" line
+    // and only emits "Unable to connect to a repository at URL 'https://...'".
+    // Fall back to the normalized URL origin so credential scoping and Keychain lookup still work.
+    crate::svn::keychain::extract_origins_from_text(stderr)
+        .into_iter()
+        .next()
 }
 
 fn extract_quoted_path(stderr: &str) -> Option<String> {
@@ -207,7 +212,12 @@ mod tests {
             "svn: E170013: Unable to connect to a repository at URL 'https://svn.example.com/repo'\nsvn: E215004: No more credentials or we tried too many times.\nAuthentication failed",
             "svn log -v --xml -l 100 /tmp/wc".into(),
         );
-        assert!(matches!(err, SvnError::AuthRequired { .. }));
+        match err {
+            SvnError::AuthRequired { realm, .. } => {
+                assert_eq!(realm.as_deref(), Some("https://svn.example.com:443"));
+            }
+            other => panic!("Expected AuthRequired, got {:?}", other),
+        }
     }
 
     #[test]

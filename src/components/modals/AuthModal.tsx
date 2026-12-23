@@ -40,7 +40,7 @@ export function AuthModal({
   };
 
   return (
-    <div className="modal-backdrop" style={{ zIndex: 1200 }} onClick={onClose}>
+    <div className="modal-backdrop topmost" style={{ zIndex: 1300 }} onClick={onClose}>
       <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 style={{ display: "flex", alignItems: "center", gap: 7 }}>

@@ -7,6 +7,7 @@ import {
   FolderOpen,
   HardDrive,
   Info,
+  RefreshCw,
   Repeat,
   Sparkles,
   Upload,
@@ -79,7 +80,8 @@ export function WcInfoView({
           </h3>
           <div style={{ display: "flex", gap: 6 }}>
             <button className="btn sm" onClick={() => { onRefresh(); void loadStats(); }} disabled={loadingStats}>
-              {dict.common.refresh}
+              <RefreshCw size={12} className={loadingStats ? "spin" : ""} />
+              <span>{dict.common.refresh}</span>
             </button>
             {info?.wcFormat != null && info.wcFormat < 32 ? (
               <button className="btn sm primary" onClick={onOpenUpgrade}>
@@ -121,7 +123,15 @@ export function WcInfoView({
               <span style={{ width: 8, height: 8, borderRadius: 2, background: "var(--accent)", display: "inline-block" }} />
               {dict.info.wcSize}
             </div>
-            <div className="stat-val">{stats ? formatBytes(stats.wcBytes) : "…"}</div>
+            <div className="stat-val">
+              {loadingStats && !stats ? (
+                <span className="skel-block" style={{ width: 78, height: 18 }} />
+              ) : stats ? (
+                formatBytes(stats.wcBytes)
+              ) : (
+                "—"
+              )}
+            </div>
           </div>
 
           <div className="stat-box">
@@ -129,7 +139,15 @@ export function WcInfoView({
               <span style={{ width: 8, height: 8, borderRadius: 2, background: "#8b5cf6", display: "inline-block" }} />
               {dict.info.pristineSize}
             </div>
-            <div className="stat-val">{stats ? formatBytes(stats.pristineBytes) : "…"}</div>
+            <div className="stat-val">
+              {loadingStats && !stats ? (
+                <span className="skel-block" style={{ width: 78, height: 18 }} />
+              ) : stats ? (
+                formatBytes(stats.pristineBytes)
+              ) : (
+                "—"
+              )}
+            </div>
             {stats && (
               <div style={{ fontSize: 11, color: "var(--text-tertiary)", marginTop: 2 }}>
                 {fmt(dict.info.pristineFiles, { count: stats.pristineFileCount })}
@@ -142,7 +160,15 @@ export function WcInfoView({
               <span style={{ width: 8, height: 8, borderRadius: 2, background: "#94a3b8", display: "inline-block" }} />
               {dict.info.metaSize}
             </div>
-            <div className="stat-val">{stats ? formatBytes(metaOnlyBytes) : "…"}</div>
+            <div className="stat-val">
+              {loadingStats && !stats ? (
+                <span className="skel-block" style={{ width: 78, height: 18 }} />
+              ) : stats ? (
+                formatBytes(metaOnlyBytes)
+              ) : (
+                "—"
+              )}
+            </div>
           </div>
         </div>
 

@@ -34,7 +34,9 @@ export interface AuthPromptRequest {
 type AuthPromptHandler = (req: AuthPromptRequest) => Promise<AuthOptions | null>;
 
 let authPromptHandler: AuthPromptHandler | null = null;
-let sessionAuth: AuthOptions = {};
+const sessionAuthByRealm = new Map<string, AuthOptions>();
+let sessionSslTrust: string | null = null;
+let lastUsedUsername = "";
 let pendingAuthPrompt: Promise<AuthOptions | null> | null = null;
 
 export function registerAuthPromptHandler(handler: AuthPromptHandler | null): void {
@@ -42,7 +44,14 @@ export function registerAuthPromptHandler(handler: AuthPromptHandler | null): vo
 }
 
 export function clearSessionAuth(): void {
-  sessionAuth = {};
+  sessionAuthByRealm.clear();
+  sessionSslTrust = null;
+  lastUsedUsername = "";
+}
+
+function normalizeRealmKey(realm?: string | null): string {
+  const trimmed = realm?.trim();
+  return trimmed ? trimmed : "__default__";
 }
 
 function mergeAuth(base?: AuthOptions | null, override?: AuthOptions | null): AuthOptions | null {
@@ -50,6 +59,7 @@ function mergeAuth(base?: AuthOptions | null, override?: AuthOptions | null): Au
   const username = override?.username !== undefined ? override.username : base?.username;
   const password = override?.password !== undefined ? override.password : base?.password;
   const noAuthCache = override?.noAuthCache !== undefined ? override.noAuthCache : base?.noAuthCache;
+  const realm = override?.realm !== undefined ? override.realm : base?.realm;
 
   const trustParts = new Set<string>();
   for (const raw of [base?.trustServerCertFailures, override?.trustServerCertFailures]) {
@@ -64,6 +74,7 @@ function mergeAuth(base?: AuthOptions | null, override?: AuthOptions | null): Au
   if (password != null && password !== "") merged.password = password;
   if (trustParts.size > 0) merged.trustServerCertFailures = Array.from(trustParts).join(",");
   if (noAuthCache) merged.noAuthCache = true;
+  if (realm != null && realm.trim() !== "") merged.realm = realm.trim();
 
   return Object.keys(merged).length > 0 ? merged : null;
 }
@@ -89,14 +100,33 @@ async function withAuthRetry<T>(
   initialAuth: AuthOptions | null | undefined,
   fn: (auth: AuthOptions | null) => Promise<T>
 ): Promise<T> {
-  let effectiveAuth = mergeAuth(sessionAuth, initialAuth);
+  // Start with only caller-provided auth + session SSL trust so SVN's native auth cache
+  // and the backend's upgrade-resilient Keychain lookup run first without cross-repo leakage.
+  let effectiveAuth = mergeAuth(
+    sessionSslTrust ? { trustServerCertFailures: sessionSslTrust } : null,
+    initialAuth
+  );
+  const triedSessionRealms = new Set<string>();
   const maxAttempts = 6;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
       const result = await fn(effectiveAuth);
-      if (effectiveAuth) {
-        sessionAuth = mergeAuth(sessionAuth, effectiveAuth) ?? {};
+      if (effectiveAuth?.trustServerCertFailures) {
+        sessionSslTrust =
+          mergeAuth(
+            sessionSslTrust ? { trustServerCertFailures: sessionSslTrust } : null,
+            { trustServerCertFailures: effectiveAuth.trustServerCertFailures }
+          )?.trustServerCertFailures ?? sessionSslTrust;
+      }
+      if (effectiveAuth?.username && effectiveAuth?.password && !effectiveAuth.noAuthCache) {
+        const realmKey = normalizeRealmKey(effectiveAuth.realm);
+        sessionAuthByRealm.set(realmKey, {
+          username: effectiveAuth.username,
+          password: effectiveAuth.password,
+          realm: effectiveAuth.realm ?? null,
+        });
+        lastUsedUsername = effectiveAuth.username;
       }
       return result;
     } catch (err) {
@@ -109,28 +139,64 @@ async function withAuthRetry<T>(
         throw err;
       }
 
-      const provided = await requestAuthCredentials(
-        structured.kind === "AuthRequired"
-          ? {
-              mode: "auth",
-              realm: structured.details.realm,
-              message: structured.details.message,
-              initialUsername: effectiveAuth?.username ?? sessionAuth.username ?? "",
-            }
-          : {
-              mode: "ssl",
-              sslFailures: structured.details.failures,
-              message: structured.details.message,
-            }
-      );
+      if (structured.kind === "AuthRequired") {
+        const realmKey = normalizeRealmKey(structured.details.realm);
+        const cachedForRealm = sessionAuthByRealm.get(realmKey);
 
-      if (!provided) {
-        throw { kind: "Cancelled" } as StructuredSvnError;
-      }
+        if (cachedForRealm && !triedSessionRealms.has(realmKey)) {
+          triedSessionRealms.add(realmKey);
+          effectiveAuth = mergeAuth(effectiveAuth, {
+            username: cachedForRealm.username,
+            password: cachedForRealm.password,
+            realm: structured.details.realm ?? cachedForRealm.realm ?? null,
+          });
+          continue;
+        }
 
-      effectiveAuth = mergeAuth(effectiveAuth, provided);
-      if (effectiveAuth) {
-        sessionAuth = mergeAuth(sessionAuth, effectiveAuth) ?? {};
+        if (triedSessionRealms.has(realmKey)) {
+          sessionAuthByRealm.delete(realmKey);
+        }
+
+        const provided = await requestAuthCredentials({
+          mode: "auth",
+          realm: structured.details.realm,
+          message: structured.details.message,
+          initialUsername:
+            effectiveAuth?.username ?? cachedForRealm?.username ?? lastUsedUsername ?? "",
+        });
+
+        if (!provided) {
+          throw { kind: "Cancelled" } as StructuredSvnError;
+        }
+
+        effectiveAuth = mergeAuth(effectiveAuth, {
+          ...provided,
+          realm: structured.details.realm ?? provided.realm ?? null,
+        });
+        if (effectiveAuth?.username && effectiveAuth?.password && !effectiveAuth.noAuthCache) {
+          sessionAuthByRealm.set(realmKey, {
+            username: effectiveAuth.username,
+            password: effectiveAuth.password,
+            realm: structured.details.realm ?? null,
+          });
+          lastUsedUsername = effectiveAuth.username;
+          triedSessionRealms.add(realmKey);
+        }
+      } else {
+        const provided = await requestAuthCredentials({
+          mode: "ssl",
+          sslFailures: structured.details.failures,
+          message: structured.details.message,
+        });
+
+        if (!provided) {
+          throw { kind: "Cancelled" } as StructuredSvnError;
+        }
+
+        effectiveAuth = mergeAuth(effectiveAuth, provided);
+        if (effectiveAuth?.trustServerCertFailures) {
+          sessionSslTrust = effectiveAuth.trustServerCertFailures;
+        }
       }
     }
   }

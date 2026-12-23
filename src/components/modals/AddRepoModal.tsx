@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Server, X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import { baseName } from "../../lib/format";
+import { Spinner } from "../LoadingUI";
 
 interface AddRepoModalProps {
   dict: I18nDict;
@@ -28,7 +29,7 @@ export function AddRepoModal({ dict, onSubmit, onClose }: AddRepoModalProps) {
   };
 
   const handleSubmit = async () => {
-    if (!hasValidUrl) return;
+    if (submitting || !hasValidUrl) return;
     const finalName = name.trim() || baseName(trimmedUrl.replace(/\/+$/, "")) || trimmedUrl;
     setSubmitting(true);
     try {
@@ -42,14 +43,14 @@ export function AddRepoModal({ dict, onSubmit, onClose }: AddRepoModalProps) {
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={() => !submitting && onClose()}>
       <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 style={{ display: "flex", alignItems: "center", gap: 7 }}>
             <Server size={17} color="var(--accent)" />
             {dict.modals.addRepo.title}
           </h2>
-          <button className="mini-icon-btn" onClick={onClose}>
+          <button className="mini-icon-btn" disabled={submitting} onClick={onClose}>
             <X size={16} />
           </button>
         </div>
@@ -61,6 +62,7 @@ export function AddRepoModal({ dict, onSubmit, onClose }: AddRepoModalProps) {
               className="input mono"
               placeholder={dict.modals.addRepo.urlPlaceholder}
               value={url}
+              disabled={submitting}
               onChange={(e) => handleUrlChange(e.target.value)}
               autoFocus
               onFocus={(e) => {
@@ -86,6 +88,7 @@ export function AddRepoModal({ dict, onSubmit, onClose }: AddRepoModalProps) {
               className="input"
               placeholder={dict.modals.addRepo.namePlaceholder}
               value={name}
+              disabled={submitting}
               onChange={(e) => {
                 setNameTouched(true);
                 setName(e.target.value);
@@ -101,7 +104,7 @@ export function AddRepoModal({ dict, onSubmit, onClose }: AddRepoModalProps) {
         </div>
 
         <div className="modal-footer">
-          <button className="btn" onClick={onClose}>
+          <button className="btn" disabled={submitting} onClick={onClose}>
             {dict.common.cancel}
           </button>
           <button
@@ -109,7 +112,8 @@ export function AddRepoModal({ dict, onSubmit, onClose }: AddRepoModalProps) {
             disabled={submitting || !hasValidUrl}
             onClick={() => void handleSubmit()}
           >
-            {submitting ? dict.common.loading : dict.modals.addRepo.submit}
+            {submitting && <Spinner size={13} />}
+            <span>{submitting ? dict.loading.saving : dict.modals.addRepo.submit}</span>
           </button>
         </div>
       </div>

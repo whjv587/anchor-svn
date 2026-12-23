@@ -26,6 +26,8 @@ pub struct AuthOptions {
     pub trust_server_cert_failures: Option<String>,
     #[serde(default)]
     pub no_auth_cache: bool,
+    #[serde(default)]
+    pub realm: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

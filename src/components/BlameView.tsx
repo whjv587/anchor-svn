@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FileCode2, Search } from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
 import type { BlameLine } from "../types/svn";
 import { formatCompactDate, joinPath } from "../lib/format";
 import { api } from "../lib/tauri";
+import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
 interface BlameViewProps {
   dict: I18nDict;
@@ -24,10 +25,13 @@ export function BlameView({
   const [lines, setLines] = useState<BlameLine[]>([]);
   const [loading, setLoading] = useState(false);
   const [useMergeHistory, setUseMergeHistory] = useState(false);
+  const reqIdRef = useRef(0);
 
   const load = async (pathOrUrl: string, merge = useMergeHistory) => {
     const trimmed = pathOrUrl.trim();
     if (!trimmed) return;
+    reqIdRef.current += 1;
+    const reqId = reqIdRef.current;
     const resolved =
       wcPath && !trimmed.includes("://") && !trimmed.startsWith("/")
         ? joinPath(wcPath, trimmed)
@@ -35,12 +39,17 @@ export function BlameView({
     setLoading(true);
     try {
       const data = await api.blame(resolved, null, merge);
+      if (reqId !== reqIdRef.current) return;
       setLines(data);
     } catch (err) {
-      setLines([]);
-      onError(err);
+      if (reqId === reqIdRef.current) {
+        setLines([]);
+        onError(err);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -84,7 +93,7 @@ export function BlameView({
               value={target}
               onChange={(e) => setTarget(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void load(target);
+                if (e.key === "Enter" && !loading) void load(target);
               }}
             />
           </div>
@@ -92,6 +101,7 @@ export function BlameView({
             <input
               type="checkbox"
               checked={useMergeHistory}
+              disabled={loading}
               onChange={(e) => {
                 setUseMergeHistory(e.target.checked);
                 if (target.trim()) void load(target, e.target.checked);
@@ -100,14 +110,17 @@ export function BlameView({
             -g
           </label>
           <button className="btn sm primary" onClick={() => void load(target)} disabled={loading || !target.trim()}>
-            {dict.blame.loadBtn}
+            {loading && <Spinner size={12} />}
+            <span>{loading ? dict.loading.loadingBlame : dict.blame.loadBtn}</span>
           </button>
         </div>
       </div>
 
+      {loading && <IndeterminateBar subtle />}
+
       <div className="list-scroll" style={{ background: "var(--bg-code)" }}>
         {loading ? (
-          <div className="empty-state">{dict.common.loading}</div>
+          <ViewSkeleton variant="blame" label={dict.loading.loadingBlame} rows={12} />
         ) : lines.length === 0 ? (
           <div className="empty-state">
             <FileCode2 size={24} />

@@ -10,8 +10,11 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
+use std::time::Duration;
+
 use crate::error::SvnError;
 use crate::svn::discovery::bundled_ssl_cert_path;
+use crate::svn::keychain;
 use crate::svn::models::{ActivityEvent, AuthOptions};
 
 #[cfg(target_os = "windows")]
@@ -114,6 +117,65 @@ impl SvnRunner {
         (args, stdin_password)
     }
 
+    /// Resolve a local working copy's repository origin using local `svn info --show-item url`
+    /// (reads only `.svn/wc.db`, never touches the network). Used as a fallback when an error
+    /// message and CLI arguments do not contain a repository URL.
+    async fn resolve_local_wc_origin(&self, base_args: &[String], cwd: Option<&str>) -> Option<String> {
+        if base_args.first().map(|s| s.as_str()) == Some("info") {
+            return None;
+        }
+
+        let mut candidates: Vec<&str> = Vec::new();
+        if let Some(dir) = cwd {
+            if !dir.is_empty() && std::path::Path::new(dir).exists() {
+                candidates.push(dir);
+            }
+        }
+        for arg in base_args.iter().skip(1) {
+            if !arg.starts_with('-') && std::path::Path::new(arg).exists() {
+                candidates.push(arg.as_str());
+            }
+        }
+
+        let target = candidates.into_iter().next()?;
+        let mut cmd = Command::new(&self.binary_path);
+        cmd.args(["info", "--show-item", "url", "--non-interactive", target])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+
+        #[cfg(target_os = "windows")]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let out = tokio::time::timeout(Duration::from_secs(3), cmd.output())
+            .await
+            .ok()?
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let raw_url = String::from_utf8_lossy(&out.stdout);
+        keychain::normalize_url_origin(raw_url.trim())
+    }
+
+    async fn resolve_credential_scopes(
+        &self,
+        realm: Option<&str>,
+        stderr: &str,
+        base_args: &[String],
+        cwd: Option<&str>,
+    ) -> Vec<String> {
+        let mut scopes = keychain::extract_scopes_from_realm_or_text(realm, stderr, base_args);
+        if scopes.is_empty() {
+            if let Some(origin) = self.resolve_local_wc_origin(base_args, cwd).await {
+                scopes.push(format!("origin:{}", origin));
+            }
+        }
+        scopes
+    }
+
     pub async fn run_bytes(
         &self,
         base_args: Vec<String>,
@@ -122,7 +184,113 @@ impl SvnRunner {
         task_id: Option<String>,
         stream_stdout_activity: bool,
     ) -> Result<RawOutput, SvnError> {
-        let mut args = base_args;
+        let no_auth_cache = auth.map(|a| a.no_auth_cache).unwrap_or(false);
+        let has_explicit_password = auth
+            .and_then(|a| a.password.as_deref())
+            .map(|p| !p.is_empty())
+            .unwrap_or(false);
+
+        match self
+            .run_bytes_once(&base_args, auth, cwd, task_id.clone(), stream_stdout_activity)
+            .await
+        {
+            Ok(output) => {
+                // Persist successfully used explicit credentials into the OS Keychain via
+                // Apple-signed `/usr/bin/security` on macOS so credentials survive ad-hoc
+                // app upgrades where the bundled `svn` Mach-O CDHash changes.
+                if !no_auth_cache {
+                    if let Some(a) = auth {
+                        let user = a.username.as_deref().map(str::trim).unwrap_or("");
+                        let pass = a.password.as_deref().unwrap_or("");
+                        if !user.is_empty() && !pass.is_empty() {
+                            let scopes = self
+                                .resolve_credential_scopes(a.realm.as_deref(), "", &base_args, cwd)
+                                .await;
+                            if !scopes.is_empty() {
+                                keychain::save_credentials(&scopes, user, pass).await;
+                            }
+                        }
+                    }
+                }
+                Ok(output)
+            }
+            Err(SvnError::AuthRequired { realm, message }) => {
+                let effective_realm_hint = realm
+                    .as_deref()
+                    .or_else(|| auth.and_then(|a| a.realm.as_deref()));
+                let scopes = self
+                    .resolve_credential_scopes(effective_realm_hint, &message, &base_args, cwd)
+                    .await;
+                let enriched_realm = realm.or_else(|| {
+                    scopes.first().map(|s| {
+                        s.strip_prefix("realm:")
+                            .or_else(|| s.strip_prefix("origin:"))
+                            .unwrap_or(s)
+                            .to_string()
+                    })
+                });
+
+                // When native SVN credential lookup failed (e.g. macOS Keychain ACL mismatch
+                // after an overwrite-install upgrade) and the caller did not supply a password,
+                // transparently retry once using the upgrade-resilient Keychain entry.
+                if !has_explicit_password && !no_auth_cache && !scopes.is_empty() {
+                    if let Some((_matched_scope, kc_user, kc_pass)) =
+                        keychain::load_first_credential(&scopes).await
+                    {
+                        let retry_auth = AuthOptions {
+                            username: Some(kc_user),
+                            password: Some(kc_pass),
+                            trust_server_cert_failures: auth
+                                .and_then(|a| a.trust_server_cert_failures.clone()),
+                            no_auth_cache: false,
+                            realm: enriched_realm.clone(),
+                        };
+                        match self
+                            .run_bytes_once(
+                                &base_args,
+                                Some(&retry_auth),
+                                cwd,
+                                task_id,
+                                stream_stdout_activity,
+                            )
+                            .await
+                        {
+                            Ok(output) => return Ok(output),
+                            Err(SvnError::AuthRequired {
+                                realm: retry_realm,
+                                message: retry_message,
+                            }) => {
+                                // Stored password is no longer accepted by the server; evict it
+                                // so the user is prompted once for fresh credentials.
+                                keychain::delete_credentials(&scopes).await;
+                                return Err(SvnError::AuthRequired {
+                                    realm: retry_realm.or(enriched_realm),
+                                    message: retry_message,
+                                });
+                            }
+                            Err(other) => return Err(other),
+                        }
+                    }
+                }
+
+                Err(SvnError::AuthRequired {
+                    realm: enriched_realm,
+                    message,
+                })
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    async fn run_bytes_once(
+        &self,
+        base_args: &[String],
+        auth: Option<&AuthOptions>,
+        cwd: Option<&str>,
+        task_id: Option<String>,
+        stream_stdout_activity: bool,
+    ) -> Result<RawOutput, SvnError> {
+        let mut args = base_args.to_vec();
         if !args.iter().any(|a| a == "--non-interactive") {
             args.push("--non-interactive".to_string());
         }
@@ -371,5 +539,41 @@ impl SvnRunner {
             .await?;
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         Ok((stdout, out.stderr))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_auth_args_preserves_native_cache_by_default_and_uses_stdin_password() {
+        let auth = AuthOptions {
+            username: Some(" alice ".into()),
+            password: Some("s3cr3t".into()),
+            trust_server_cert_failures: Some("unknown-ca".into()),
+            no_auth_cache: false,
+            realm: Some("https://svn.example.com:443".into()),
+        };
+        let (args, stdin_pw) = SvnRunner::build_auth_args(Some(&auth));
+        assert!(args.contains(&"--username".to_string()));
+        assert!(args.contains(&"alice".to_string()));
+        assert!(args.contains(&"--password-from-stdin".to_string()));
+        assert!(!args.iter().any(|a| a.contains("s3cr3t") || a == "--password"));
+        assert!(!args.contains(&"--no-auth-cache".to_string()));
+        assert_eq!(stdin_pw.as_deref(), Some("s3cr3t\n"));
+    }
+
+    #[test]
+    fn build_auth_args_honors_explicit_no_auth_cache() {
+        let auth = AuthOptions {
+            username: Some("bob".into()),
+            password: Some("pw".into()),
+            trust_server_cert_failures: None,
+            no_auth_cache: true,
+            realm: None,
+        };
+        let (args, _) = SvnRunner::build_auth_args(Some(&auth));
+        assert!(args.contains(&"--no-auth-cache".to_string()));
     }
 }

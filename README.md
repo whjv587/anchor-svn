@@ -20,8 +20,8 @@
 
 前往 **[GitHub Releases](https://github.com/whjv587/anchor-svn/releases)** 下载对应安装包（及 `SHA256SUMS.txt`）：
 
-- **`AnchorSVN_0.3.1_aarch64.dmg`**：Apple Silicon（M1 / M2 / M3 / M4）版，内置 `arm64` SVN 1.15.0。
-- **`AnchorSVN_0.3.1_x86_64.dmg`**：Intel Mac（x86_64）版，内置 `x86_64` SVN 1.15.0。
+- **`AnchorSVN_0.3.2_aarch64.dmg`**：Apple Silicon（M1 / M2 / M3 / M4）版，内置 `arm64` SVN 1.15.0。
+- **`AnchorSVN_0.3.2_x86_64.dmg`**：Intel Mac（x86_64）版，内置 `x86_64` SVN 1.15.0。
 
 1. 双击挂载 `.dmg`，将 `AnchorSVN.app` 拖入 `/Applications` 即可直接使用（**无需额外安装 SVN CLI**）。
 2. **未签名应用首次打开提示**：若 macOS Gatekeeper 拦截，在终端执行：

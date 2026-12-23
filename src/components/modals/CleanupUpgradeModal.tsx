@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Database, X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import type { CleanupOptions, SvnVersionInfo } from "../../types/svn";
+import { ModalProgressStrip, Spinner } from "../LoadingUI";
 
 interface CleanupUpgradeModalProps {
   dict: I18nDict;
@@ -9,6 +10,7 @@ interface CleanupUpgradeModalProps {
   initialTab?: "cleanup" | "upgrade";
   svnVersion: SvnVersionInfo | null;
   currentFormat?: number | null;
+  liveDetail?: string | null;
   onCleanup: (opts: CleanupOptions) => Promise<void>;
   onUpgrade: (compatibleVersion: string | null) => Promise<void>;
   onClose: () => void;
@@ -20,6 +22,7 @@ export function CleanupUpgradeModal({
   initialTab = "cleanup",
   svnVersion,
   currentFormat,
+  liveDetail,
   onCleanup,
   onUpgrade,
   onClose,
@@ -32,7 +35,10 @@ export function CleanupUpgradeModal({
   const [compatVersion, setCompatVersion] = useState("1.15");
   const [busy, setBusy] = useState(false);
 
+  const loadingLabel = tab === "cleanup" ? dict.loading.cleaning : dict.loading.upgrading;
+
   const handleCleanup = async () => {
+    if (busy) return;
     setBusy(true);
     try {
       await onCleanup({
@@ -43,35 +49,42 @@ export function CleanupUpgradeModal({
         includeExternals,
       });
       onClose();
+    } catch {
+      // Handled by caller
     } finally {
       setBusy(false);
     }
   };
 
   const handleUpgrade = async () => {
+    if (busy) return;
     setBusy(true);
     try {
       await onUpgrade(compatVersion || null);
       onClose();
+    } catch {
+      // Handled by caller
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={() => !busy && onClose()}>
       <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>{dict.modals.cleanup.title}</h2>
-          <button className="mini-icon-btn" onClick={onClose}><X size={16} /></button>
+          <button className="mini-icon-btn" disabled={busy} onClick={onClose}><X size={16} /></button>
         </div>
+
+        {busy && <ModalProgressStrip label={loadingLabel} detail={liveDetail} />}
 
         <div className="modal-body">
           <div className="segmented" style={{ alignSelf: "flex-start" }}>
-            <button className={`seg-btn ${tab === "cleanup" ? "active" : ""}`} onClick={() => setTab("cleanup")}>
+            <button className={`seg-btn ${tab === "cleanup" ? "active" : ""}`} disabled={busy} onClick={() => setTab("cleanup")}>
               {dict.modals.cleanup.cleanupTab}
             </button>
-            <button className={`seg-btn ${tab === "upgrade" ? "active" : ""}`} onClick={() => setTab("upgrade")}>
+            <button className={`seg-btn ${tab === "upgrade" ? "active" : ""}`} disabled={busy} onClick={() => setTab("upgrade")}>
               {dict.modals.cleanup.upgradeTab}
             </button>
           </div>
@@ -79,19 +92,19 @@ export function CleanupUpgradeModal({
           {tab === "cleanup" ? (
             <>
               <label className="checkbox-row">
-                <input type="checkbox" checked={vacuumPristines} onChange={(e) => setVacuumPristines(e.target.checked)} />
+                <input type="checkbox" checked={vacuumPristines} disabled={busy} onChange={(e) => setVacuumPristines(e.target.checked)} />
                 {dict.modals.cleanup.vacuumPristines}
               </label>
               <label className="checkbox-row">
-                <input type="checkbox" checked={includeExternals} onChange={(e) => setIncludeExternals(e.target.checked)} />
+                <input type="checkbox" checked={includeExternals} disabled={busy} onChange={(e) => setIncludeExternals(e.target.checked)} />
                 {dict.modals.cleanup.includeExternals}
               </label>
               <label className="checkbox-row">
-                <input type="checkbox" checked={removeUnversioned} onChange={(e) => setRemoveUnversioned(e.target.checked)} />
+                <input type="checkbox" checked={removeUnversioned} disabled={busy} onChange={(e) => setRemoveUnversioned(e.target.checked)} />
                 {dict.modals.cleanup.removeUnversioned}
               </label>
               <label className="checkbox-row">
-                <input type="checkbox" checked={removeIgnored} onChange={(e) => setRemoveIgnored(e.target.checked)} />
+                <input type="checkbox" checked={removeIgnored} disabled={busy} onChange={(e) => setRemoveIgnored(e.target.checked)} />
                 {dict.modals.cleanup.removeIgnored}
               </label>
             </>
@@ -108,7 +121,7 @@ export function CleanupUpgradeModal({
                 <select
                   className="select"
                   value={compatVersion}
-                  disabled={svnVersion ? !svnVersion.supportsCompatibleVersion : false}
+                  disabled={busy || (svnVersion ? !svnVersion.supportsCompatibleVersion : false)}
                   onChange={(e) => setCompatVersion(e.target.value)}
                 >
                   {Array.from(new Set([...(svnVersion?.supportedCompatibleVersions ?? []), "1.15", "1.14", "1.8"]))
@@ -135,14 +148,16 @@ export function CleanupUpgradeModal({
         </div>
 
         <div className="modal-footer">
-          <button className="btn" onClick={onClose}>{dict.common.cancel}</button>
+          <button className="btn" disabled={busy} onClick={onClose}>{dict.common.cancel}</button>
           {tab === "cleanup" ? (
             <button className="btn primary" disabled={busy} onClick={() => void handleCleanup()}>
-              {dict.modals.cleanup.runCleanup}
+              {busy && <Spinner size={13} />}
+              <span>{busy ? dict.loading.cleaning : dict.modals.cleanup.runCleanup}</span>
             </button>
           ) : (
             <button className="btn primary" disabled={busy} onClick={() => void handleUpgrade()}>
-              {dict.modals.cleanup.runUpgrade}
+              {busy && <Spinner size={13} />}
+              <span>{busy ? dict.loading.upgrading : dict.modals.cleanup.runUpgrade}</span>
             </button>
           )}
         </div>

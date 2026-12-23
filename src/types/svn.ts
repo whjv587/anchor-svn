@@ -19,6 +19,7 @@ export interface AuthOptions {
   password?: string | null;
   trustServerCertFailures?: string | null;
   noAuthCache?: boolean;
+  realm?: string | null;
 }
 
 export interface WcInfo {

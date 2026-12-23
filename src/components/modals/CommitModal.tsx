@@ -4,12 +4,15 @@ import type { I18nDict } from "../../i18n/zh";
 import type { StatusEntry } from "../../types/svn";
 import { fmt } from "../../i18n";
 import { isCommitableStatus, isTrackedCommitableStatus, statusCssClass } from "../../lib/format";
+import { ModalProgressStrip, Spinner } from "../LoadingUI";
 
 interface CommitModalProps {
   dict: I18nDict;
   entries: StatusEntry[];
   preselected: Set<string>;
   recentMessages: string[];
+  liveDetail?: string | null;
+  onCancelTask?: () => void;
   onSubmit: (paths: string[], message: string, keepLocks: boolean) => Promise<void>;
   onClose: () => void;
 }
@@ -19,6 +22,8 @@ export function CommitModal({
   entries,
   preselected,
   recentMessages,
+  liveDetail,
+  onCancelTask,
   onSubmit,
   onClose,
 }: CommitModalProps) {
@@ -43,6 +48,7 @@ export function CommitModal({
   const [submitting, setSubmitting] = useState(false);
 
   const toggle = (path: string) => {
+    if (submitting) return;
     const next = new Set(selected);
     if (next.has(path)) next.delete(path);
     else next.add(path);
@@ -50,7 +56,7 @@ export function CommitModal({
   };
 
   const handleSubmit = async () => {
-    if (selected.size === 0 || !message.trim()) return;
+    if (submitting || selected.size === 0 || !message.trim()) return;
     setSubmitting(true);
     try {
       await onSubmit(Array.from(selected), message.trim(), keepLocks);
@@ -63,12 +69,21 @@ export function CommitModal({
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={() => !submitting && onClose()}>
       <div className="modal-dialog wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>{dict.modals.commit.title}</h2>
-          <button className="mini-icon-btn" onClick={onClose}><X size={16} /></button>
+          <button className="mini-icon-btn" disabled={submitting} onClick={onClose}><X size={16} /></button>
         </div>
+
+        {submitting && (
+          <ModalProgressStrip
+            label={dict.loading.committing}
+            detail={liveDetail}
+            cancelLabel={dict.activity.cancel}
+            onCancel={onCancelTask}
+          />
+        )}
 
         <div className="modal-body">
           <div className="form-field">
@@ -79,6 +94,7 @@ export function CommitModal({
                   className="select sm"
                   style={{ maxWidth: 260 }}
                   defaultValue=""
+                  disabled={submitting}
                   onChange={(e) => {
                     if (e.target.value) setMessage(e.target.value);
                   }}
@@ -96,6 +112,7 @@ export function CommitModal({
               className="textarea"
               rows={4}
               value={message}
+              disabled={submitting}
               onChange={(e) => setMessage(e.target.value)}
               placeholder={dict.modals.commit.msgRequired}
               autoFocus
@@ -116,11 +133,12 @@ export function CommitModal({
               <div style={{ display: "flex", gap: 8 }}>
                 <button
                   className="btn sm ghost"
+                  disabled={submitting}
                   onClick={() => setSelected(new Set(commitable.map((e) => e.relPath)))}
                 >
                   {dict.common.all}
                 </button>
-                <button className="btn sm ghost" onClick={() => setSelected(new Set())}>
+                <button className="btn sm ghost" disabled={submitting} onClick={() => setSelected(new Set())}>
                   {dict.common.clear}
                 </button>
               </div>
@@ -145,6 +163,7 @@ export function CommitModal({
                           <input
                             type="checkbox"
                             checked={selected.has(e.relPath)}
+                            disabled={submitting}
                             onChange={() => toggle(e.relPath)}
                           />
                         </td>
@@ -163,19 +182,22 @@ export function CommitModal({
           </div>
 
           <label className="checkbox-row">
-            <input type="checkbox" checked={keepLocks} onChange={(e) => setKeepLocks(e.target.checked)} />
+            <input type="checkbox" checked={keepLocks} disabled={submitting} onChange={(e) => setKeepLocks(e.target.checked)} />
             {dict.modals.commit.keepLocks}
           </label>
         </div>
 
         <div className="modal-footer">
-          <button className="btn" onClick={onClose}>{dict.common.cancel}</button>
+          <button className="btn" disabled={submitting} onClick={onClose}>{dict.common.cancel}</button>
           <button
             className="btn primary"
             disabled={submitting || selected.size === 0 || !message.trim()}
             onClick={() => void handleSubmit()}
           >
-            {submitting ? dict.common.loading : fmt(dict.modals.commit.submit, { count: selected.size })}
+            {submitting && <Spinner size={13} />}
+            <span>
+              {submitting ? dict.loading.committing : fmt(dict.modals.commit.submit, { count: selected.size })}
+            </span>
           </button>
         </div>
       </div>

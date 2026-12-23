@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, Columns2, Info, Rows3 } from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
 import type { DiffHunk, DiffLine, DiffResult, ImageDiffData } from "../types/svn";
 import { formatBytes } from "../lib/format";
+import { IndeterminateBar, ViewSkeleton } from "./LoadingUI";
 
 interface DiffViewerProps {
   dict: I18nDict;
@@ -158,6 +159,8 @@ export function DiffViewer({
         </div>
       </div>
 
+      {loading && <IndeterminateBar subtle />}
+
       {pristineOnDemand && (
         <div className="diff-banner">
           <Info size={13} />
@@ -173,7 +176,7 @@ export function DiffViewer({
 
       <div className="diff-scroll" ref={scrollRef}>
         {loading ? (
-          <div className="empty-state">{dict.common.loading}</div>
+          <ViewSkeleton variant="diff" label={dict.loading.computingDiff} rows={10} />
         ) : imageDiff ? (
           <div className="image-diff-grid">
             <div className="image-diff-card">

@@ -18,6 +18,7 @@ import {
 import type { I18nDict } from "../i18n/zh";
 import type { WcInfo } from "../types/svn";
 import { baseName, extractBranchLabel } from "../lib/format";
+import { IndeterminateBar, Spinner } from "./LoadingUI";
 
 interface TitlebarProps {
   dict: I18nDict;
@@ -28,6 +29,8 @@ interface TitlebarProps {
   incomingCount: number;
   runningCount: number;
   busy: boolean;
+  activeOpKind?: string | null;
+  activeOpLabel?: string | null;
   activityOpen: boolean;
   lang: "zh" | "en";
   theme: "system" | "light" | "dark";
@@ -54,6 +57,8 @@ export function Titlebar({
   incomingCount,
   runningCount,
   busy,
+  activeOpKind,
+  activeOpLabel,
   activityOpen,
   lang,
   theme,
@@ -73,6 +78,7 @@ export function Titlebar({
   const branch = activeWcInfo ? extractBranchLabel(activeWcInfo.relativeUrl, activeWcInfo.url) : "";
   const wcTitle = activeWcPath ? baseName(activeWcPath) : "";
   const hasWc = Boolean(activeWcPath);
+  const isActive = busy || runningCount > 0;
 
   return (
     <header className={`titlebar ${isMac ? "" : "non-mac"}`} data-tauri-drag-region>
@@ -113,26 +119,37 @@ export function Titlebar({
             )}
           </>
         )}
+        {activeOpLabel && (
+          <button
+            type="button"
+            className="titlebar-op-pill"
+            onClick={onToggleActivity}
+            title={`${activeOpLabel} — ${dict.loading.viewConsole}`}
+          >
+            <Spinner size={11} />
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{activeOpLabel}</span>
+          </button>
+        )}
       </div>
 
       <div className="titlebar-actions">
         {hasWc && (
           <>
             <button className="tb-btn" onClick={onRefresh} disabled={busy} title={`${dict.toolbar.refresh} (⌘R)`}>
-              <RefreshCw size={14} className={busy ? "spin" : ""} />
+              <RefreshCw size={14} className={activeOpKind === "refresh" ? "spin" : ""} />
               <span>{dict.toolbar.refresh}</span>
             </button>
             <button className="tb-btn" onClick={onCheckUpdates} disabled={busy} title={`${dict.toolbar.checkUpdates} (⌘⇧U)`}>
-              <Radar size={14} />
+              {activeOpKind === "check-updates" ? <Spinner size={14} /> : <Radar size={14} />}
               <span>{dict.toolbar.checkUpdates}</span>
               {incomingCount > 0 && <span className="badge-count muted">{incomingCount}</span>}
             </button>
             <button className="tb-btn" onClick={onUpdate} disabled={busy} title={`${dict.toolbar.update} (⌘U)`}>
-              <ArrowDownToLine size={14} />
+              {activeOpKind === "update" ? <Spinner size={14} /> : <ArrowDownToLine size={14} />}
               <span>{dict.toolbar.update}</span>
             </button>
             <button className="tb-btn primary" onClick={onCommit} disabled={busy} title={`${dict.toolbar.commit} (⌘K)`}>
-              <ArrowUpFromLine size={14} />
+              {activeOpKind === "commit" ? <Spinner size={14} /> : <ArrowUpFromLine size={14} />}
               <span>{dict.toolbar.commit}</span>
               {modifiedCount > 0 && <span className="badge-count on-accent">{modifiedCount}</span>}
             </button>
@@ -140,19 +157,19 @@ export function Titlebar({
             <div className="tb-sep" />
 
             <button className="tb-btn" onClick={onBranchTag} disabled={busy || !activeWcInfo} title={dict.toolbar.branchTag}>
-              <GitBranch size={14} />
+              {activeOpKind === "branch-tag" ? <Spinner size={14} /> : <GitBranch size={14} />}
               <span>{dict.toolbar.branchTag}</span>
             </button>
             <button className="tb-btn" onClick={onMerge} disabled={busy || !activeWcInfo} title={dict.toolbar.merge}>
-              <GitMerge size={14} />
+              {activeOpKind === "merge" ? <Spinner size={14} /> : <GitMerge size={14} />}
               <span>{dict.toolbar.merge}</span>
             </button>
             <button className="tb-btn" onClick={onSwitch} disabled={busy || !activeWcInfo} title={dict.toolbar.switch}>
-              <Repeat size={14} />
+              {activeOpKind === "switch" || activeOpKind === "relocate" ? <Spinner size={14} /> : <Repeat size={14} />}
               <span>{dict.toolbar.switch}</span>
             </button>
             <button className="tb-btn" onClick={onCleanup} disabled={busy} title={dict.toolbar.cleanup}>
-              <Sparkles size={14} />
+              {activeOpKind === "cleanup" || activeOpKind === "upgrade" ? <Spinner size={14} /> : <Sparkles size={14} />}
               <span>{dict.toolbar.cleanup}</span>
             </button>
 
@@ -161,11 +178,12 @@ export function Titlebar({
         )}
 
         <button
-          className={`tb-btn icon-only ${activityOpen ? "active" : ""}`}
+          className={`tb-btn icon-only tb-activity-btn ${activityOpen ? "active" : ""}`}
           onClick={onToggleActivity}
           title={`${dict.toolbar.activity} (⌘J)`}
         >
-          <Activity size={15} className={runningCount > 0 ? "spin" : ""} />
+          {runningCount > 0 ? <Spinner size={15} /> : <Activity size={15} />}
+          {isActive && <span className="tb-activity-dot" />}
         </button>
 
         <button
@@ -192,6 +210,8 @@ export function Titlebar({
           <Settings size={15} />
         </button>
       </div>
+
+      {isActive && <IndeterminateBar subtle className="titlebar-progress" />}
     </header>
   );
 }

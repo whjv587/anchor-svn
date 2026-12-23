@@ -5,6 +5,7 @@ import {
   GitBranch,
   GitCompare,
   History,
+  RefreshCw,
   RotateCcw,
   Search,
 } from "lucide-react";
@@ -13,6 +14,7 @@ import type { DiffResult, LogEntry, LogPath } from "../types/svn";
 import { formatShortDate, statusCssClass } from "../lib/format";
 import { api } from "../lib/tauri";
 import { DiffViewer } from "./DiffViewer";
+import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
 interface LogViewProps {
   dict: I18nDict;
@@ -49,6 +51,7 @@ export function LogView({
 }: LogViewProps) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [limit, setLimit] = useState(100);
   const [stopOnCopy, setStopOnCopy] = useState(false);
   const [mergeHistory, setMergeHistory] = useState(false);
@@ -57,13 +60,19 @@ export function LogView({
   const [focusedEntry, setFocusedEntry] = useState<LogEntry | null>(null);
   const [diff, setDiff] = useState<DiffResult | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
+  const [comparingTwo, setComparingTwo] = useState(false);
   const [ignoreWs, setIgnoreWs] = useState(false);
   const [focusedDiffTarget, setFocusedDiffTarget] = useState<string | null>(null);
   const resolvedRootRef = useRef<{ target: string; root: string } | null>(null);
+  const logReqIdRef = useRef(0);
+  const diffReqIdRef = useRef(0);
 
-  const loadLogs = async (lim = limit, searchText = search) => {
+  const loadLogs = async (lim = limit, searchText = search, isLoadMore = false) => {
     if (!target) return;
+    logReqIdRef.current += 1;
+    const reqId = logReqIdRef.current;
     setLoading(true);
+    setLoadingMore(isLoadMore);
     try {
       const items = await api.log(
         target,
@@ -74,6 +83,7 @@ export function LogView({
         mergeHistory,
         searchText.trim() || null
       );
+      if (reqId !== logReqIdRef.current) return;
       setLogs(items);
       if (highlightRev) {
         const hit = items.find((i) => i.revision === highlightRev);
@@ -95,9 +105,14 @@ export function LogView({
         setSelectedRevs([]);
       }
     } catch (err) {
-      onError(err);
+      if (reqId === logReqIdRef.current) {
+        onError(err);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === logReqIdRef.current) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
   };
 
@@ -111,12 +126,15 @@ export function LogView({
   }, [target]);
 
   useEffect(() => {
-    void loadLogs(limit, search);
+    void loadLogs(limit, search, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, stopOnCopy, mergeHistory, highlightRev]);
 
   const loadRevDiff = async (rev: number, path?: string | null, ws = ignoreWs) => {
+    diffReqIdRef.current += 1;
+    const reqId = diffReqIdRef.current;
     setDiffLoading(true);
+    setComparingTwo(false);
     try {
       let effectiveRoot = repoRoot || null;
       if (path && !effectiveRoot) {
@@ -124,6 +142,7 @@ export function LogView({
           effectiveRoot = resolvedRootRef.current.root;
         } else {
           const info = await api.wcInfo(target);
+          if (reqId !== diffReqIdRef.current) return;
           effectiveRoot = info.repoRoot || null;
           if (effectiveRoot) {
             resolvedRootRef.current = { target, root: effectiveRoot };
@@ -133,27 +152,41 @@ export function LogView({
       const diffTarget = path && effectiveRoot ? `${effectiveRoot.replace(/\/+$/, "")}${path}` : target;
       setFocusedDiffTarget(path || null);
       const res = await api.diffRevisions(diffTarget, null, null, rev, ws);
+      if (reqId !== diffReqIdRef.current) return;
       setDiff(res);
     } catch (err) {
-      setDiff(null);
-      onError(err);
+      if (reqId === diffReqIdRef.current) {
+        setDiff(null);
+        onError(err);
+      }
     } finally {
-      setDiffLoading(false);
+      if (reqId === diffReqIdRef.current) {
+        setDiffLoading(false);
+      }
     }
   };
 
   const compareSelectedTwo = async () => {
-    if (selectedRevs.length !== 2) return;
+    if (selectedRevs.length !== 2 || diffLoading) return;
+    diffReqIdRef.current += 1;
+    const reqId = diffReqIdRef.current;
     const [a, b] = [...selectedRevs].sort((x, y) => x - y);
     setDiffLoading(true);
+    setComparingTwo(true);
     try {
       const res = await api.diffRevisions(target, String(a), String(b), null, ignoreWs);
+      if (reqId !== diffReqIdRef.current) return;
       setDiff(res);
       setFocusedDiffTarget(`r${a}:r${b}`);
     } catch (err) {
-      onError(err);
+      if (reqId === diffReqIdRef.current) {
+        onError(err);
+      }
     } finally {
-      setDiffLoading(false);
+      if (reqId === diffReqIdRef.current) {
+        setDiffLoading(false);
+        setComparingTwo(false);
+      }
     }
   };
 
@@ -184,28 +217,31 @@ export function LogView({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void loadLogs(limit, search);
+                if (e.key === "Enter" && !loading) void loadLogs(limit, search, false);
               }}
             />
           </div>
-          <button className="btn sm" onClick={() => void loadLogs(limit, search)} disabled={loading}>
-            {dict.common.refresh}
+          <button className="btn sm" onClick={() => void loadLogs(limit, search, false)} disabled={loading}>
+            <RefreshCw size={12} className={loading && !loadingMore ? "spin" : ""} />
+            <span>{dict.common.refresh}</span>
           </button>
           <label className="checkbox-row" style={{ fontSize: 11.8, color: "var(--text-secondary)" }}>
-            <input type="checkbox" checked={stopOnCopy} onChange={(e) => setStopOnCopy(e.target.checked)} />
+            <input type="checkbox" checked={stopOnCopy} disabled={loading} onChange={(e) => setStopOnCopy(e.target.checked)} />
             {dict.log.stopOnCopy}
           </label>
           <label className="checkbox-row" style={{ fontSize: 11.8, color: "var(--text-secondary)" }}>
-            <input type="checkbox" checked={mergeHistory} onChange={(e) => setMergeHistory(e.target.checked)} />
+            <input type="checkbox" checked={mergeHistory} disabled={loading} onChange={(e) => setMergeHistory(e.target.checked)} />
             {dict.log.mergeHistory}
           </label>
         </div>
 
         <div className="subbar-group">
           {selectedRevs.length === 2 ? (
-            <button className="btn sm primary" onClick={() => void compareSelectedTwo()}>
-              <GitCompare size={13} />
-              {dict.log.compareTwo} (r{Math.min(...selectedRevs)} : r{Math.max(...selectedRevs)})
+            <button className="btn sm primary" disabled={diffLoading} onClick={() => void compareSelectedTwo()}>
+              {comparingTwo ? <Spinner size={12} /> : <GitCompare size={13} />}
+              {comparingTwo
+                ? dict.loading.computingDiff
+                : `${dict.log.compareTwo} (r${Math.min(...selectedRevs)} : r${Math.max(...selectedRevs)})`}
             </button>
           ) : (
             <span style={{ fontSize: 11.2, color: "var(--text-tertiary)" }}>{dict.log.hintCompare}</span>
@@ -215,20 +251,23 @@ export function LogView({
             onClick={() => {
               const next = limit + 100;
               setLimit(next);
-              void loadLogs(next, search);
+              void loadLogs(next, search, true);
             }}
             disabled={loading}
           >
-            {dict.log.loadMore}
+            {loadingMore && <Spinner size={12} />}
+            <span>{loadingMore ? dict.loading.loadingMoreLog : dict.log.loadMore}</span>
           </button>
         </div>
       </div>
+
+      {loading && logs.length > 0 && <IndeterminateBar subtle />}
 
       <div className="split-v">
         {/* Top: Log table */}
         <div className="list-scroll" style={{ flex: "0 0 46%", borderBottom: "1px solid var(--border-subtle)" }}>
           {loading && logs.length === 0 ? (
-            <div className="empty-state">{dict.common.loading}</div>
+            <ViewSkeleton variant="table" label={dict.loading.loadingLog} rows={8} />
           ) : logs.length === 0 ? (
             <div className="empty-state">
               <History size={22} />
