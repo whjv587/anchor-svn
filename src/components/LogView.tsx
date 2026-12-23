@@ -259,9 +259,8 @@ export function LogView({
             <span>{loadingMore ? dict.loading.loadingMoreLog : dict.log.loadMore}</span>
           </button>
         </div>
+        {loading && logs.length > 0 && <IndeterminateBar subtle className="overlay-bar" />}
       </div>
-
-      {loading && logs.length > 0 && <IndeterminateBar subtle />}
 
       <div className="split-v">
         {/* Top: Log table */}

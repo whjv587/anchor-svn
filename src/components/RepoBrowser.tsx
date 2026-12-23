@@ -216,13 +216,13 @@ export function RepoBrowser({
   return (
     <div className="view-body">
       <div className="subbar">
-        <div className="subbar-group" style={{ flex: 1 }}>
+        <div className="subbar-group" style={{ flex: 1, minWidth: 0 }}>
           <button className="btn sm" onClick={goUp} disabled={loading} title={dict.repo.up}>
             <ArrowUp size={13} />
           </button>
           <input
             className="input sm mono"
-            style={{ flex: 1, minWidth: 220 }}
+            style={{ flex: 1, minWidth: 180 }}
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
             onKeyDown={(e) => {
@@ -240,7 +240,6 @@ export function RepoBrowser({
             }}
           />
           <button className="btn sm primary" onClick={() => void loadDir(urlInput, revInput)} disabled={loading}>
-            {loading && <Spinner size={12} />}
             <span>{dict.repo.go}</span>
           </button>
           <button className="btn sm" onClick={() => void loadDir(currentUrl, revInput)} disabled={loading} title={dict.common.refresh}>
@@ -296,9 +295,8 @@ export function RepoBrowser({
             </>
           )}
         </div>
+        {(loading && entries.length > 0) || mutating ? <IndeterminateBar subtle className="overlay-bar" /> : null}
       </div>
-
-      {(loading && entries.length > 0) || mutating ? <IndeterminateBar subtle /> : null}
 
       <div className="split-h">
         <div className="list-scroll" style={{ flex: 1 }}>

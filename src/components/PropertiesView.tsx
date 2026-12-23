@@ -120,9 +120,8 @@ export function PropertiesView({
             <span>{dict.common.refresh}</span>
           </button>
         </div>
+        {loading && items.length > 0 && <IndeterminateBar subtle className="overlay-bar" />}
       </div>
-
-      {loading && items.length > 0 && <IndeterminateBar subtle />}
 
       <div className="split-h">
         <div className="list-scroll" style={{ flex: 1, borderRight: "1px solid var(--border-subtle)" }}>

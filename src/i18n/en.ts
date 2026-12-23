@@ -161,6 +161,7 @@ export const en: I18nDict = {
     renamePrompt: "Enter new path or filename (relative to current folder):",
     lockPrompt: "Lock comment (optional):",
     changelistPrompt: "Changelist name:",
+    treeDirSummary: "{count} changed item(s) ({detail})",
   },
   diff: {
     sideBySide: "Side-by-Side",

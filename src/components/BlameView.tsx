@@ -114,9 +114,8 @@ export function BlameView({
             <span>{loading ? dict.loading.loadingBlame : dict.blame.loadBtn}</span>
           </button>
         </div>
+        {loading && <IndeterminateBar subtle className="overlay-bar" />}
       </div>
-
-      {loading && <IndeterminateBar subtle />}
 
       <div className="list-scroll" style={{ background: "var(--bg-code)" }}>
         {loading ? (

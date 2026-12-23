@@ -159,6 +159,7 @@ export const zh = {
     renamePrompt: "输入新的路径或文件名（相对于当前目录）：",
     lockPrompt: "锁定备注（可选）：",
     changelistPrompt: "输入变更集名称：",
+    treeDirSummary: "包含 {count} 项变更（{detail}）",
   },
   diff: {
     sideBySide: "并排",

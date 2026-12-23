@@ -157,9 +157,8 @@ export function DiffViewer({
             </>
           )}
         </div>
+        {loading && <IndeterminateBar subtle className="overlay-bar" />}
       </div>
-
-      {loading && <IndeterminateBar subtle />}
 
       {pristineOnDemand && (
         <div className="diff-banner">

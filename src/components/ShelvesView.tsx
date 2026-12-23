@@ -157,9 +157,8 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
           <Archive size={13} />
           {dict.shelves.shelveBtn}
         </button>
+        {(loading && shelves.length > 0) || busyAction ? <IndeterminateBar subtle className="overlay-bar" /> : null}
       </div>
-
-      {(loading && shelves.length > 0) || busyAction ? <IndeterminateBar subtle /> : null}
 
       {showForm && (
         <div style={{ padding: 12, background: "var(--bg-surface-alt)", borderBottom: "1px solid var(--border-subtle)", display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>

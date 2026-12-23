@@ -88,9 +88,12 @@ export function statusCssClass(status: string): string {
     case "modified": return "st-modified";
     case "added": return "st-added";
     case "deleted":
-    case "missing": return "st-deleted";
-    case "conflicted": return "st-conflicted";
+    case "missing":
+    case "incomplete": return "st-deleted";
+    case "conflicted":
+    case "obstructed": return "st-conflicted";
     case "replaced": return "st-replaced";
+    case "incoming": return "st-incoming";
     case "unversioned":
     case "ignored":
     case "normal":

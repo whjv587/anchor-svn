@@ -11,6 +11,7 @@ import {
   Send,
 } from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
+import { fmt } from "../i18n";
 import type { DiffResult, ImageDiffData, StatusEntry } from "../types/svn";
 import { isCommitableStatus, parentDir, statusCodeChar, statusCssClass } from "../lib/format";
 import { DiffViewer } from "./DiffViewer";
@@ -47,16 +48,70 @@ interface StatusViewProps {
   onDoubleClickFile: (entry: StatusEntry) => void;
 }
 
+interface TreeNodeSummary {
+  totalChanged: number;
+  highestStatus: string | null;
+  distinctStatuses: string[];
+  countsByStatus: Record<string, number>;
+}
+
 interface TreeNode {
   name: string;
   path: string;
   isDir: boolean;
   entry?: StatusEntry;
   children: TreeNode[];
+  summary: TreeNodeSummary;
+}
+
+const STATUS_PRIORITY: readonly string[] = [
+  "conflicted",
+  "obstructed",
+  "deleted",
+  "missing",
+  "incomplete",
+  "replaced",
+  "modified",
+  "added",
+  "unversioned",
+  "incoming",
+];
+
+function emptySummary(): TreeNodeSummary {
+  return {
+    totalChanged: 0,
+    highestStatus: null,
+    distinctStatuses: [],
+    countsByStatus: {},
+  };
+}
+
+function getEffectiveStatusForAggregation(e: StatusEntry): string | null {
+  if (e.treeConflicted || e.itemStatus === "conflicted" || e.propsStatus === "conflicted") {
+    return "conflicted";
+  }
+  if (e.itemStatus && e.itemStatus !== "normal" && e.itemStatus !== "none" && e.itemStatus !== "ignored") {
+    return e.itemStatus;
+  }
+  if (e.propsStatus && e.propsStatus !== "none" && e.propsStatus !== "normal") {
+    return "modified";
+  }
+  if (e.repoItemStatus && e.repoItemStatus !== "none") {
+    return "incoming";
+  }
+  return null;
+}
+
+function sortStatusesByPriority(statuses: string[]): string[] {
+  return statuses.sort((a, b) => {
+    const ia = STATUS_PRIORITY.indexOf(a);
+    const ib = STATUS_PRIORITY.indexOf(b);
+    return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+  });
 }
 
 function buildTree(entries: StatusEntry[]): TreeNode[] {
-  const root: TreeNode = { name: "", path: "", isDir: true, children: [] };
+  const root: TreeNode = { name: "", path: "", isDir: true, children: [], summary: emptySummary() };
   const map = new Map<string, TreeNode>();
   map.set("", root);
 
@@ -66,7 +121,7 @@ function buildTree(entries: StatusEntry[]): TreeNode[] {
     const p = parentDir(dirPath);
     const parent = ensureDir(p);
     const name = dirPath.split("/").pop() || dirPath;
-    const node: TreeNode = { name, path: dirPath, isDir: true, children: [] };
+    const node: TreeNode = { name, path: dirPath, isDir: true, children: [], summary: emptySummary() };
     parent.children.push(node);
     map.set(dirPath, node);
     return node;
@@ -87,18 +142,44 @@ function buildTree(entries: StatusEntry[]): TreeNode[] {
         isDir: false,
         entry: e,
         children: [],
+        summary: emptySummary(),
       });
     }
   }
 
-  const sortRec = (node: TreeNode) => {
+  const finalizeRec = (node: TreeNode): Record<string, number> => {
     node.children.sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
-    node.children.forEach(sortRec);
+
+    const descendantCounts: Record<string, number> = {};
+    for (const child of node.children) {
+      const childSubtreeCounts = finalizeRec(child);
+      for (const [st, cnt] of Object.entries(childSubtreeCounts)) {
+        descendantCounts[st] = (descendantCounts[st] ?? 0) + cnt;
+      }
+      if (child.entry) {
+        const own = getEffectiveStatusForAggregation(child.entry);
+        if (own) {
+          descendantCounts[own] = (descendantCounts[own] ?? 0) + 1;
+        }
+      }
+    }
+
+    const distinct = sortStatusesByPriority(Object.keys(descendantCounts));
+    const total = Object.values(descendantCounts).reduce((a, b) => a + b, 0);
+    node.summary = {
+      totalChanged: total,
+      highestStatus: distinct[0] ?? null,
+      distinctStatuses: distinct,
+      countsByStatus: descendantCounts,
+    };
+
+    return descendantCounts;
   };
-  sortRec(root);
+
+  finalizeRec(root);
   return root.children;
 }
 
@@ -270,16 +351,38 @@ export function StatusView({
   const statusLabel = (s: string) =>
     (dict.status.labels as Record<string, string>)[s] || s;
 
+  const formatSummaryTooltip = (summary: TreeNodeSummary): string => {
+    const detail = summary.distinctStatuses
+      .map((st) => {
+        const ch = st === "incoming" ? "↓" : statusCodeChar(st);
+        return `${ch}×${summary.countsByStatus[st] ?? 0}`;
+      })
+      .join(", ");
+    return fmt(dict.status.treeDirSummary, { count: summary.totalChanged, detail });
+  };
+
   const renderTree = (nodes: TreeNode[], depth: number): React.ReactNode =>
     nodes.map((node) => {
       const collapsed = collapsedDirs.has(node.path);
       const entry = node.entry;
-      const isFocused = entry && focusedPath === entry.relPath;
+      const isFocused = Boolean(entry && focusedPath === entry.relPath);
+      const effStatus = entry ? (entry.treeConflicted ? "conflicted" : entry.itemStatus) : null;
+      const showItemBadge = Boolean(effStatus && effStatus !== "normal" && effStatus !== "none");
+      const hasPropMod = Boolean(entry && entry.propsStatus !== "none" && entry.propsStatus !== "normal");
+      const hasIncoming = Boolean(entry && entry.repoItemStatus && entry.repoItemStatus !== "none");
+      const hasLock = Boolean(entry && (entry.lockOwner || entry.repoLockOwner));
+      const isConflicted =
+        effStatus === "conflicted" || entry?.propsStatus === "conflicted";
+      const isRemoved = effStatus === "deleted" || effStatus === "missing";
+      const dirHasChanges = node.isDir && node.summary.totalChanged > 0;
+      const dirHasConflict = dirHasChanges && node.summary.highestStatus === "conflicted";
+
       return (
         <div key={node.path}>
           <div
             className={`tree-row ${isFocused ? "selected" : ""}`}
             style={{ paddingLeft: 10 + depth * 16 }}
+            title={node.path}
             onClick={() => {
               if (node.isDir) {
                 const next = new Set(collapsedDirs);
@@ -293,9 +396,13 @@ export function StatusView({
             onDoubleClick={() => entry && !entry.isDir && onDoubleClickFile(entry)}
           >
             {node.isDir ? (
-              collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />
+              collapsed ? (
+                <ChevronRight size={13} style={{ flexShrink: 0, color: "var(--text-tertiary)" }} />
+              ) : (
+                <ChevronDown size={13} style={{ flexShrink: 0, color: "var(--text-tertiary)" }} />
+              )
             ) : (
-              <span style={{ width: 13 }} />
+              <span style={{ width: 13, flexShrink: 0 }} />
             )}
             {entry && (
               <input
@@ -307,19 +414,75 @@ export function StatusView({
               />
             )}
             {node.isDir ? (
-              <Folder size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
+              <Folder
+                size={14}
+                style={{
+                  color: dirHasConflict || isConflicted ? "var(--status-conflicted)" : "var(--accent)",
+                  flexShrink: 0,
+                }}
+              />
             ) : (
               <File size={13} style={{ color: "var(--text-tertiary)", flexShrink: 0 }} />
             )}
-            <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            <span
+              className={`tree-node-name ${isConflicted ? "is-conflicted" : ""} ${isRemoved ? "is-removed" : ""}`}
+            >
               {node.name}
             </span>
-            {entry && entry.itemStatus !== "normal" && (
-              <span className={`st-badge ${statusCssClass(entry.itemStatus)}`}>
-                {statusCodeChar(entry.itemStatus)}
-              </span>
-            )}
-            {entry?.lockOwner && <Lock size={11} style={{ color: "var(--status-locked)" }} />}
+            {entry?.switched && <span className="fmt-tag" style={{ flexShrink: 0 }}>SW</span>}
+            {entry?.copied && <span className="fmt-tag" style={{ flexShrink: 0 }}>+</span>}
+
+            <span className="tree-node-meta">
+              {dirHasChanges && (
+                <span
+                  className={`tree-dir-summary ${dirHasConflict ? "has-conflict" : ""} ${collapsed ? "is-collapsed" : ""}`}
+                  title={formatSummaryTooltip(node.summary)}
+                >
+                  <span className="tree-dir-dots" aria-hidden="true">
+                    {node.summary.distinctStatuses.slice(0, 3).map((st) => (
+                      <span key={st} className={`tree-status-dot ${statusCssClass(st)}`} />
+                    ))}
+                  </span>
+                  <span className="tabular">{node.summary.totalChanged}</span>
+                </span>
+              )}
+              {hasLock && (
+                <span
+                  title={
+                    entry?.lockOwner
+                      ? `${entry.lockOwner}: ${entry.lockComment || ""}`
+                      : entry?.repoLockOwner || ""
+                  }
+                  style={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}
+                >
+                  <Lock size={11} style={{ color: "var(--status-locked)" }} />
+                </span>
+              )}
+              {hasIncoming && entry?.repoItemStatus && (
+                <span
+                  className="st-badge st-incoming mono"
+                  title={`${dict.status.colRemote}: ${statusLabel(entry.repoItemStatus)}${entry.repoRev ? ` (r${entry.repoRev})` : ""}`}
+                >
+                  ↓{statusCodeChar(entry.repoItemStatus)}
+                </span>
+              )}
+              {hasPropMod && entry && (
+                <span
+                  className={`st-badge mono tree-status-char ${entry.propsStatus === "conflicted" ? "st-conflicted" : "st-incoming"}`}
+                  title={`props: ${statusLabel(entry.propsStatus)}`}
+                >
+                  P
+                </span>
+              )}
+              {showItemBadge && effStatus && (
+                <span
+                  className={`st-badge mono tree-status-char ${statusCssClass(effStatus)}`}
+                  title={`${statusCodeChar(effStatus)} — ${statusLabel(effStatus)}`}
+                >
+                  {statusCodeChar(effStatus)}
+                </span>
+              )}
+            </span>
           </div>
           {node.isDir && !collapsed && renderTree(node.children, depth + 1)}
         </div>
@@ -388,12 +551,12 @@ export function StatusView({
             />
           </div>
         </div>
+        {loading && entries.length > 0 && <IndeterminateBar subtle className="overlay-bar" />}
       </div>
 
       <div className="split-h">
         {/* Left: Status Table or Tree */}
         <div style={{ width: `${splitPct}%`, display: "flex", flexDirection: "column", minWidth: 260, overflow: "hidden", borderRight: "1px solid var(--border-subtle)" }}>
-          {loading && entries.length > 0 && <IndeterminateBar subtle />}
           <div className="list-scroll">
             {loading && entries.length === 0 ? (
               <ViewSkeleton variant="table" label={dict.loading.refreshing} rows={8} />
