@@ -390,7 +390,11 @@ def main() -> int:
             shutil.rmtree(root_dest)
         root_dest.mkdir(parents=True, exist_ok=True)
         bundle_single_runtime(svn_src, root_dest)
-        copy_ca_bundle(root_dest)
+        extra_ca = [
+            svn_src.resolve().parent.parent / "ssl" / "cert.pem",
+            svn_src.resolve().parent.parent / "ssl" / "cacert.pem",
+        ]
+        copy_ca_bundle(root_dest, extra_ca_candidates=extra_ca)
 
     return 0
 

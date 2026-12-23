@@ -5,6 +5,7 @@ PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PROJECT_DIR"
 
 UNIVERSAL=0
+SVN_BIN="${SVN_BIN:-}"
 SVN_ARM64_BIN="${SVN_ARM64_BIN:-/opt/homebrew/opt/subversion/bin/svn}"
 SVN_X86_64_BIN="${SVN_X86_64_BIN:-}"
 
@@ -13,6 +14,10 @@ while [[ $# -gt 0 ]]; do
     --universal)
       UNIVERSAL=1
       shift
+      ;;
+    --svn)
+      SVN_BIN="$2"
+      shift 2
       ;;
     --svn-arm64)
       SVN_ARM64_BIN="$2"
@@ -24,7 +29,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     *)
       echo "Unknown argument: $1" >&2
-      echo "Usage: $0 [--universal] [--svn-arm64 <path>] [--svn-x86_64 <path>]" >&2
+      echo "Usage: $0 [--universal] [--svn <path>] [--svn-arm64 <path>] [--svn-x86_64 <path>]" >&2
       exit 1
       ;;
   esac
@@ -42,12 +47,10 @@ if [[ "$UNIVERSAL" -eq 1 ]]; then
     echo "ERROR: --universal requires SVN_X86_64_BIN (or --svn-x86_64 <path>) pointing to an x86_64 svn binary" >&2
     exit 1
   fi
-  TAURI_TARGET_ARGS=(--target universal-apple-darwin)
   APP_PATH="$PROJECT_DIR/src-tauri/target/universal-apple-darwin/release/bundle/macos/AnchorSVN.app"
   DMG_DIR="$PROJECT_DIR/src-tauri/target/universal-apple-darwin/release/bundle/dmg"
   DMG_ARCH="universal"
 else
-  TAURI_TARGET_ARGS=()
   APP_PATH="$PROJECT_DIR/src-tauri/target/release/bundle/macos/AnchorSVN.app"
   DMG_DIR="$PROJECT_DIR/src-tauri/target/release/bundle/dmg"
   ARCH="$(uname -m)"
@@ -62,12 +65,20 @@ if node -v >/dev/null 2>&1; then
   echo "==> Using Node/npm toolchain..."
   npx tsc --noEmit
   npm run build
-  npx tauri build "${TAURI_TARGET_ARGS[@]}" --bundles app
+  if [[ "$UNIVERSAL" -eq 1 ]]; then
+    npx tauri build --target universal-apple-darwin --bundles app
+  else
+    npx tauri build --bundles app
+  fi
 else
   echo "==> Node unavailable (using Bun runtime fallback)..."
   bun --bun ./node_modules/.bin/tsc --noEmit
   bun --bun ./node_modules/.bin/vite build
-  bun --bun ./node_modules/.bin/tauri build "${TAURI_TARGET_ARGS[@]}" --bundles app --config '{"build":{"beforeBuildCommand":""}}'
+  if [[ "$UNIVERSAL" -eq 1 ]]; then
+    bun --bun ./node_modules/.bin/tauri build --target universal-apple-darwin --bundles app --config '{"build":{"beforeBuildCommand":""}}'
+  else
+    bun --bun ./node_modules/.bin/tauri build --bundles app --config '{"build":{"beforeBuildCommand":""}}'
+  fi
 fi
 
 DMG_PATH="$DMG_DIR/AnchorSVN_${VERSION}_${DMG_ARCH}.dmg"
@@ -83,6 +94,9 @@ if [[ "$UNIVERSAL" -eq 1 ]]; then
     --app "$APP_PATH" \
     --svn-arm64 "$SVN_ARM64_BIN" \
     --svn-x86_64 "$SVN_X86_64_BIN"
+elif [[ -n "$SVN_BIN" ]]; then
+  echo "==> Bundling self-contained Subversion runtime from $SVN_BIN into AnchorSVN.app..."
+  python3 "$PROJECT_DIR/scripts/bundle-svn-macos.py" --app "$APP_PATH" --svn "$SVN_BIN"
 else
   echo "==> Bundling self-contained Subversion runtime into AnchorSVN.app..."
   python3 "$PROJECT_DIR/scripts/bundle-svn-macos.py" --app "$APP_PATH"
@@ -100,12 +114,22 @@ cp -R "$APP_PATH" "$STAGING/"
 ln -s /Applications "$STAGING/Applications"
 
 rm -f "$DMG_PATH"
-hdiutil create \
-  -volname "AnchorSVN" \
-  -srcfolder "$STAGING" \
-  -ov \
-  -format UDZO \
-  "$DMG_PATH"
+for attempt in 1 2 3; do
+  if hdiutil create \
+    -volname "AnchorSVN" \
+    -srcfolder "$STAGING" \
+    -ov \
+    -format UDZO \
+    "$DMG_PATH"; then
+    break
+  fi
+  if [[ "$attempt" -eq 3 ]]; then
+    echo "ERROR: hdiutil create failed after 3 attempts" >&2
+    exit 1
+  fi
+  echo "hdiutil create failed (attempt $attempt), retrying in 2s..." >&2
+  sleep 2
+done
 
 echo "==> Verifying DMG..."
 hdiutil verify "$DMG_PATH"

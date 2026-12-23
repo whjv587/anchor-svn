@@ -65,8 +65,20 @@ jobs:
         with:
           workspaces: "./src-tauri -> target"
 
-      - name: Install Subversion for bundling
+      - name: Install Subversion 1.15 for bundling (Apple Silicon via Homebrew)
+        if: matrix.arch == 'aarch64'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: brew install subversion
+
+      - name: Install Subversion 1.15 for bundling (Intel via conda-forge)
+        if: matrix.arch == 'x86_64'
+        run: |
+          mkdir -p "$HOME/.micromamba"
+          curl -fsSL https://micro.mamba.pm/api/micromamba/osx-64/latest | tar -xj -C "$HOME/.micromamba" bin/micromamba
+          "$HOME/.micromamba/bin/micromamba" create -y -p "$HOME/svn-x86_64" -c conda-forge "subversion>=1.15,<1.16" ca-certificates
+          "$HOME/svn-x86_64/bin/svn" --version --verbose | head -n 6
+          echo "SVN_BIN=$HOME/svn-x86_64/bin/svn" >> "$GITHUB_ENV"
 
       - name: Install frontend dependencies
         run: npm install
@@ -81,6 +93,10 @@ jobs:
         run: |
           shopt -s nullglob
           DMGS=(src-tauri/target/release/bundle/dmg/*.dmg)
+          if (( ${#DMGS[@]} == 0 )); then
+            echo "ERROR: No DMG artifacts found to upload" >&2
+            exit 1
+          fi
           gh release upload "$TAG" "${DMGS[@]}" --clobber
 
   build-windows:
