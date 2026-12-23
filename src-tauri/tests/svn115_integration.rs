@@ -194,7 +194,7 @@ async fn end_to_end_svn_1_15_features() {
         .add_to_ignore(&wc32_s, "*.log")
         .await
         .expect("add_to_ignore");
-    let props = client.proplist(&wc32_s, false).await.expect("proplist");
+    let props = client.proplist(&wc32_s, false, None).await.expect("proplist");
     assert!(props
         .iter()
         .any(|p| p.name == "svn:ignore" && p.value.contains("*.log")));
@@ -224,11 +224,11 @@ async fn end_to_end_svn_1_15_features() {
     // 7. Create & apply patch (simulates Shelf flow)
     let patch_file = tmp.path().join("test.patch");
     client
-        .create_patch(&wc32_s, &["hello.rs".into()], &patch_file.to_string_lossy())
+        .create_patch(&wc32_s, &["hello.rs".into()], &patch_file.to_string_lossy(), None)
         .await
         .expect("create patch");
     client
-        .revert(&wc32_s, &["hello.rs".into()], false)
+        .revert(&wc32_s, &["hello.rs".into()], false, None)
         .await
         .expect("revert");
     assert!(std::fs::read_to_string(&code_file).unwrap().contains("hello world"));
@@ -356,7 +356,7 @@ async fn end_to_end_svn_1_15_features() {
     let st_conf = client.status(&wc31_s, false, true, false, None).await.unwrap();
     assert!(st_conf.iter().any(|s| s.item_status == "conflicted"));
     client
-        .resolve(&wc31_s, &["hello.rs".into()], "mine-full")
+        .resolve(&wc31_s, &["hello.rs".into()], "mine-full", None)
         .await
         .expect("resolve mine-full");
     assert!(std::fs::read_to_string(&wc31_hello).unwrap().contains("from wc31"));

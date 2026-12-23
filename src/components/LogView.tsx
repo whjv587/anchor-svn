@@ -11,7 +11,7 @@ import {
 import type { I18nDict } from "../i18n/zh";
 import type { DiffResult, LogEntry, LogPath } from "../types/svn";
 import { formatShortDate, statusCssClass } from "../lib/format";
-import { api, formatErrorMessage } from "../lib/tauri";
+import { api } from "../lib/tauri";
 import { DiffViewer } from "./DiffViewer";
 
 interface LogViewProps {
@@ -82,9 +82,16 @@ export function LogView({
           return;
         }
       }
-      if (!focusedEntry && items.length > 0) {
-        setFocusedEntry(items[0]);
-        setSelectedRevs([items[0].revision]);
+      if (items.length > 0) {
+        setFocusedEntry((prev) => {
+          const kept = prev ? items.find((i) => i.revision === prev.revision) : null;
+          const next = kept ?? items[0];
+          setSelectedRevs([next.revision]);
+          return next;
+        });
+      } else {
+        setFocusedEntry(null);
+        setSelectedRevs([]);
       }
     } catch (err) {
       onError(err);
@@ -92,6 +99,14 @@ export function LogView({
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    setLogs([]);
+    setFocusedEntry(null);
+    setSelectedRevs([]);
+    setDiff(null);
+    setFocusedDiffTarget(null);
+  }, [target]);
 
   useEffect(() => {
     void loadLogs(limit, search);
@@ -107,7 +122,7 @@ export function LogView({
       setDiff(res);
     } catch (err) {
       setDiff(null);
-      onError(formatErrorMessage(err));
+      onError(err);
     } finally {
       setDiffLoading(false);
     }

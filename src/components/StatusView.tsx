@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -246,6 +246,8 @@ export function StatusView({
     try {
       await onQuickCommit(msg, commitableSelected);
       setQuickMsg("");
+    } catch {
+      // Already handled by App error handler
     } finally {
       setCommitting(false);
     }
@@ -398,7 +400,7 @@ export function StatusView({
                 </thead>
                 <tbody>
                   {grouped.map((group) => (
-                    <tbody key={group.name ?? "_all"} style={{ display: "contents" }}>
+                    <Fragment key={group.name ?? "_all"}>
                       {group.name && (
                         <tr className="group-row">
                           <td colSpan={6}>
@@ -474,7 +476,7 @@ export function StatusView({
                           </tr>
                         );
                       })}
-                    </tbody>
+                    </Fragment>
                   ))}
                 </tbody>
               </table>

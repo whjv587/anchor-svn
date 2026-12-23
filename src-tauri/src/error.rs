@@ -97,11 +97,29 @@ impl SvnError {
 
         // Authentication failures
         if stderr.contains("E170001")
+            || stderr.contains("E215000")
+            || stderr.contains("E215001")
+            || stderr.contains("E215002")
+            || stderr.contains("E215003")
             || stderr.contains("E215004")
             || lower.contains("authentication failed")
             || lower.contains("no more credentials")
             || lower.contains("could not authenticate to server")
             || lower.contains("authorization failed")
+            || lower.contains("interactive prompting is disabled")
+            || lower.contains("can't get username")
+            || lower.contains("can't get password")
+            || lower.contains("cannot get username")
+            || lower.contains("cannot get password")
+            || lower.contains("no authentication provider")
+            || lower.contains("unable to authenticate")
+            || lower.contains("invalid credentials")
+            || (lower.contains("credential")
+                && (lower.contains("failed")
+                    || lower.contains("missing")
+                    || lower.contains("unavailable")
+                    || lower.contains("not found")
+                    || lower.contains("disabled")))
         {
             let realm = extract_realm(stderr);
             return SvnError::AuthRequired {
@@ -180,6 +198,36 @@ mod tests {
             "svn status".into(),
         );
         assert!(matches!(err, SvnError::AuthRequired { realm: Some(_), .. }));
+    }
+
+    #[test]
+    fn classifies_no_more_credentials_error() {
+        let err = SvnError::classify_stderr(
+            Some(1),
+            "svn: E170013: Unable to connect to a repository at URL 'https://svn.example.com/repo'\nsvn: E215004: No more credentials or we tried too many times.\nAuthentication failed",
+            "svn log -v --xml -l 100 /tmp/wc".into(),
+        );
+        assert!(matches!(err, SvnError::AuthRequired { .. }));
+    }
+
+    #[test]
+    fn classifies_non_interactive_prompt_disabled_error() {
+        let err = SvnError::classify_stderr(
+            Some(1),
+            "svn: E215004: Authentication failed and interactive prompting is disabled; see the --force-interactive option",
+            "svn log".into(),
+        );
+        assert!(matches!(err, SvnError::AuthRequired { .. }));
+    }
+
+    #[test]
+    fn classifies_cant_get_credentials_error() {
+        let err = SvnError::classify_stderr(
+            Some(1),
+            "svn: E170001: Can't get username or password",
+            "svn blame".into(),
+        );
+        assert!(matches!(err, SvnError::AuthRequired { .. }));
     }
 
     #[test]

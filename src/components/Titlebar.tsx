@@ -139,15 +139,15 @@ export function Titlebar({
 
             <div className="tb-sep" />
 
-            <button className="tb-btn" onClick={onBranchTag} disabled={busy} title={dict.toolbar.branchTag}>
+            <button className="tb-btn" onClick={onBranchTag} disabled={busy || !activeWcInfo} title={dict.toolbar.branchTag}>
               <GitBranch size={14} />
               <span>{dict.toolbar.branchTag}</span>
             </button>
-            <button className="tb-btn" onClick={onMerge} disabled={busy} title={dict.toolbar.merge}>
+            <button className="tb-btn" onClick={onMerge} disabled={busy || !activeWcInfo} title={dict.toolbar.merge}>
               <GitMerge size={14} />
               <span>{dict.toolbar.merge}</span>
             </button>
-            <button className="tb-btn" onClick={onSwitch} disabled={busy} title={dict.toolbar.switch}>
+            <button className="tb-btn" onClick={onSwitch} disabled={busy || !activeWcInfo} title={dict.toolbar.switch}>
               <Repeat size={14} />
               <span>{dict.toolbar.switch}</span>
             </button>

@@ -57,6 +57,8 @@ export function MergeModal({
       } else {
         onClose();
       }
+    } catch {
+      // Handled by caller
     } finally {
       setBusy(false);
     }

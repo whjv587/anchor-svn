@@ -5,6 +5,7 @@ import type { DiffResult, ShelfItem } from "../types/svn";
 import { fmt } from "../i18n";
 import { formatShortDate } from "../lib/format";
 import { api } from "../lib/tauri";
+import { confirmDialog } from "../lib/dialog";
 import { DiffViewer } from "./DiffViewer";
 
 interface ShelvesViewProps {
@@ -92,7 +93,13 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
   };
 
   const handleDrop = async (item: ShelfItem) => {
-    if (!window.confirm(fmt(dict.shelves.confirmDrop, { name: item.name }))) return;
+    const ok = await confirmDialog({
+      title: dict.shelves.dropBtn,
+      message: fmt(dict.shelves.confirmDrop, { name: item.name }),
+      confirmLabel: dict.common.delete,
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.shelfDrop(item.id);
       if (selected?.id === item.id) {

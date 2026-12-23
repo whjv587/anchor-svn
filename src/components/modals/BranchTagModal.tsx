@@ -25,6 +25,8 @@ export function BranchTagModal({ dict, sourceUrl, revision = "", onSubmit, onClo
     try {
       await onSubmit(src.trim(), dst.trim(), message.trim() || "Copy", rev.trim() || null, parents);
       onClose();
+    } catch {
+      // Handled by caller
     } finally {
       setSubmitting(false);
     }

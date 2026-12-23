@@ -56,6 +56,8 @@ export function PatchExportModal({
         await onExport(src.trim(), pathVal.trim(), revision.trim() || null, force);
       }
       onClose();
+    } catch {
+      // Handled by caller
     } finally {
       setBusy(false);
     }

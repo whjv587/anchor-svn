@@ -37,6 +37,9 @@ CA_CANDIDATES = (
     "/opt/homebrew/etc/ca-certificates/cert.pem",
     "/opt/homebrew/etc/openssl@4/cert.pem",
     "/opt/homebrew/etc/openssl@3/cert.pem",
+    "/usr/local/etc/ca-certificates/cert.pem",
+    "/usr/local/etc/openssl@4/cert.pem",
+    "/usr/local/etc/openssl@3/cert.pem",
     "/etc/ssl/cert.pem",
 )
 

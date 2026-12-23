@@ -1,10 +1,13 @@
 name: Release Build
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to create/upload artifacts to (e.g. v0.2.0)"
+        description: "Release tag to create/upload artifacts to (e.g. v0.3.0)"
         required: true
         type: string
 
@@ -12,8 +15,40 @@ permissions:
   contents: write
 
 jobs:
+  create-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - name: Resolve release tag
+        id: resolve
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure GitHub Release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "AnchorSVN $TAG" \
+              --generate-notes
+          fi
+
   build-macos:
-    runs-on: macos-latest
+    needs: create-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: aarch64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -42,12 +77,14 @@ jobs:
       - name: Upload macOS release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.create-release.outputs.tag }}
         run: |
           shopt -s nullglob
           DMGS=(src-tauri/target/release/bundle/dmg/*.dmg)
-          gh release upload "${{ inputs.tag }}" "${DMGS[@]}" --clobber
+          gh release upload "$TAG" "${DMGS[@]}" --clobber
 
   build-windows:
+    needs: create-release
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -73,9 +110,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ inputs.tag }}
-          releaseName: "AnchorSVN ${{ inputs.tag }}"
-          releaseBody: "See release assets for macOS (bundled SVN 1.15) and Windows installers."
+          tagName: ${{ needs.create-release.outputs.tag }}
+          releaseName: "AnchorSVN ${{ needs.create-release.outputs.tag }}"
+          releaseBody: "See release assets for macOS (Apple Silicon & Intel, bundled SVN 1.15) and Windows installers."
           releaseDraft: false
           prerelease: false
           args: "--bundles msi,nsis"

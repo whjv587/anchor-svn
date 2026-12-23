@@ -271,6 +271,13 @@ export const zh = {
     diskSavedTip: "按需原始副本模式仅在文件有本地改动时缓存原始文本，可节省高达 50% 磁盘占用。",
   },
   modals: {
+    addRepo: {
+      title: "添加远程仓库书签",
+      urlPlaceholder: "https://svn.example.com/repo 或 svn://... 或 file:///...",
+      urlHint: "支持 https://、http://、svn://、svn+ssh:// 与 file:// 仓库地址。",
+      namePlaceholder: "留空将自动使用仓库路径末尾名称",
+      submit: "添加并浏览",
+    },
     checkout: {
       title: "检出工作副本 (Checkout)",
       targetDir: "本地目标目录",

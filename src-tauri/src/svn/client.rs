@@ -318,6 +318,7 @@ impl SvnClient {
         wc_path: &str,
         paths: &[String],
         recursive: bool,
+        auth: Option<&AuthOptions>,
     ) -> Result<CommandOutputResult, SvnError> {
         let mut args = vec!["revert".to_string()];
         if recursive {
@@ -332,7 +333,7 @@ impl SvnClient {
         }
         let (stdout, stderr) = self
             .runner
-            .run_text(args, None, Some(wc_path), None, true)
+            .run_text(args, auth, Some(wc_path), None, true)
             .await?;
         Ok(Self::to_output_result(stdout, stderr))
     }
@@ -516,7 +517,7 @@ impl SvnClient {
             None
         };
 
-        let old_bytes_vec = self
+        let old_bytes_vec = match self
             .runner
             .run_bytes(
                 vec![
@@ -531,8 +532,13 @@ impl SvnClient {
                 false,
             )
             .await
-            .ok()
-            .map(|o| o.stdout);
+        {
+            Ok(o) => Some(o.stdout),
+            Err(e @ (SvnError::AuthRequired { .. } | SvnError::SslCertUntrusted { .. })) => {
+                return Err(e);
+            }
+            Err(_) => None,
+        };
 
         let old_len = old_bytes_vec.as_ref().map(|b| b.len());
         let new_len = new_bytes_vec.as_ref().map(|b| b.len());
@@ -683,7 +689,13 @@ impl SvnClient {
             std::fs::read_to_string(target)
                 .unwrap_or_else(|_| String::from_utf8_lossy(&std::fs::read(target).unwrap_or_default()).to_string())
         } else {
-            self.cat(target, revision, auth).await.unwrap_or_default()
+            match self.cat(target, revision, auth).await {
+                Ok(text) => text,
+                Err(e @ (SvnError::AuthRequired { .. } | SvnError::SslCertUntrusted { .. })) => {
+                    return Err(e);
+                }
+                Err(_) => String::new(),
+            }
         };
 
         parse_blame_xml(&xml, &content)
@@ -693,13 +705,14 @@ impl SvnClient {
         &self,
         target: &str,
         recursive: bool,
+        auth: Option<&AuthOptions>,
     ) -> Result<Vec<PropertyItem>, SvnError> {
         let mut args = vec!["proplist".to_string(), "-v".to_string(), "--xml".to_string()];
         if recursive {
             args.push("-R".to_string());
         }
         args.push(target.to_string());
-        let (xml, _) = self.runner.run_text(args, None, None, None, false).await?;
+        let (xml, _) = self.runner.run_text(args, auth, None, None, false).await?;
         parse_proplist_xml(&xml)
     }
 
@@ -853,6 +866,7 @@ impl SvnClient {
         wc_path: &str,
         paths: &[String],
         accept: &str,
+        auth: Option<&AuthOptions>,
     ) -> Result<CommandOutputResult, SvnError> {
         let mut args = vec![
             "resolve".to_string(),
@@ -869,7 +883,7 @@ impl SvnClient {
         }
         let (stdout, stderr) = self
             .runner
-            .run_text(args, None, Some(wc_path), None, true)
+            .run_text(args, auth, Some(wc_path), None, true)
             .await?;
         Ok(Self::to_output_result(stdout, stderr))
     }
@@ -1062,7 +1076,12 @@ impl SvnClient {
         Ok(Self::to_output_result(stdout, stderr))
     }
 
-    pub async fn raw_diff_text(&self, wc_path: &str, paths: &[String]) -> Result<String, SvnError> {
+    pub async fn raw_diff_text(
+        &self,
+        wc_path: &str,
+        paths: &[String],
+        auth: Option<&AuthOptions>,
+    ) -> Result<String, SvnError> {
         let mut args = vec!["diff".to_string()];
         if paths.is_empty() {
             args.push(".".to_string());
@@ -1073,7 +1092,7 @@ impl SvnClient {
         }
         let (stdout, _) = self
             .runner
-            .run_text(args, None, Some(wc_path), None, false)
+            .run_text(args, auth, Some(wc_path), None, false)
             .await?;
         Ok(stdout)
     }
@@ -1083,8 +1102,9 @@ impl SvnClient {
         wc_path: &str,
         paths: &[String],
         output_file: &str,
+        auth: Option<&AuthOptions>,
     ) -> Result<CommandOutputResult, SvnError> {
-        let patch = self.raw_diff_text(wc_path, paths).await?;
+        let patch = self.raw_diff_text(wc_path, paths, auth).await?;
         std::fs::write(output_file, &patch)?;
         let (adds, dels) = count_diff_stats(&patch);
         Ok(Self::to_output_result(

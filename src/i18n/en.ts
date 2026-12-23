@@ -273,6 +273,13 @@ export const en: I18nDict = {
     diskSavedTip: "Pristines on Demand fetches base files only when locally modified, cutting disk usage up to 50%.",
   },
   modals: {
+    addRepo: {
+      title: "Add Repository Bookmark",
+      urlPlaceholder: "https://svn.example.com/repo or svn://... or file:///...",
+      urlHint: "Supports https://, http://, svn://, svn+ssh://, and file:// repository URLs.",
+      namePlaceholder: "Leave empty to derive from URL",
+      submit: "Add & Browse",
+    },
     checkout: {
       title: "Checkout Working Copy",
       targetDir: "Target directory",

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Lock, ShieldAlert, X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import type { AuthOptions } from "../../types/svn";
@@ -9,6 +9,7 @@ interface AuthModalProps {
   mode: "auth" | "ssl";
   realm?: string | null;
   sslFailures?: string[];
+  initialUsername?: string;
   message: string;
   onRetry: (auth: AuthOptions) => void;
   onClose: () => void;
@@ -19,12 +20,14 @@ export function AuthModal({
   mode,
   realm,
   sslFailures = [],
+  initialUsername = "",
   message,
   onRetry,
   onClose,
 }: AuthModalProps) {
-  const [username, setUsername] = useState("");
+  const [username, setUsername] = useState(initialUsername);
   const [password, setPassword] = useState("");
+  const passwordInputRef = useRef<HTMLInputElement>(null);
 
   const handleSubmit = () => {
     if (mode === "ssl") {
@@ -32,13 +35,12 @@ export function AuthModal({
         trustServerCertFailures: sslFailures.length > 0 ? sslFailures.join(",") : "unknown-ca,cn-mismatch",
       });
     } else {
-      onRetry({ username, password });
+      onRetry({ username: username.trim(), password });
     }
-    onClose();
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" style={{ zIndex: 1200 }} onClick={onClose}>
       <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 style={{ display: "flex", alignItems: "center", gap: 7 }}>
@@ -71,18 +73,29 @@ export function AuthModal({
                   className="input"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  autoFocus
+                  autoFocus={!initialUsername}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      passwordInputRef.current?.focus();
+                    }
+                  }}
                 />
               </div>
               <div className="form-field">
                 <label className="form-label">{dict.modals.auth.password}</label>
                 <input
+                  ref={passwordInputRef}
                   className="input"
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
+                  autoFocus={Boolean(initialUsername)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") handleSubmit();
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleSubmit();
+                    }
                   }}
                 />
               </div>

@@ -18,6 +18,7 @@ import type { RepoEntry } from "../types/svn";
 import { fmt } from "../i18n";
 import { formatBytes, formatShortDate } from "../lib/format";
 import { api } from "../lib/tauri";
+import { promptDialog } from "../lib/dialog";
 
 interface RepoBrowserProps {
   dict: I18nDict;
@@ -103,13 +104,30 @@ export function RepoBrowser({
   };
 
   const handleMkdir = async () => {
-    const name = window.prompt(dict.repo.folderNamePrompt);
-    if (!name?.trim()) return;
-    const msg = window.prompt(dict.repo.commitMsgPrompt, `Create directory ${name.trim()}`);
-    if (msg === null) return;
+    const res = await promptDialog({
+      title: dict.repo.newFolder,
+      fields: [
+        {
+          key: "name",
+          label: dict.repo.folderNamePrompt,
+          required: true,
+          monospace: true,
+        },
+        {
+          key: "message",
+          label: dict.repo.commitMsgPrompt,
+          placeholder: "Create directory",
+        },
+      ],
+      confirmLabel: dict.common.confirm,
+    });
+    if (!res) return;
+    const name = (res.name ?? "").trim();
+    if (!name) return;
+    const msg = (res.message ?? "").trim() || `Create directory ${name}`;
     try {
-      const newUrl = `${currentUrl.replace(/\/+$/, "")}/${name.trim()}`;
-      await api.remoteMkdir(newUrl, msg || `Create ${name.trim()}`, true);
+      const newUrl = `${currentUrl.replace(/\/+$/, "")}/${name}`;
+      await api.remoteMkdir(newUrl, msg, true);
       onNotify(dict.toast.committed, "success");
       await loadDir(currentUrl);
     } catch (err) {
@@ -118,11 +136,24 @@ export function RepoBrowser({
   };
 
   const handleDelete = async (entry: RepoEntry) => {
-    if (!window.confirm(fmt(dict.repo.confirmDelete, { url: entry.fullUrl }))) return;
-    const msg = window.prompt(dict.repo.commitMsgPrompt, `Delete ${entry.name}`);
-    if (msg === null) return;
+    const res = await promptDialog({
+      title: dict.repo.delete,
+      message: fmt(dict.repo.confirmDelete, { url: entry.fullUrl }),
+      fields: [
+        {
+          key: "message",
+          label: dict.repo.commitMsgPrompt,
+          defaultValue: `Delete ${entry.name}`,
+          required: true,
+        },
+      ],
+      confirmLabel: dict.common.delete,
+      danger: true,
+    });
+    if (!res) return;
+    const msg = (res.message ?? "").trim() || `Delete ${entry.name}`;
     try {
-      await api.remoteDelete(entry.fullUrl, msg || `Delete ${entry.name}`);
+      await api.remoteDelete(entry.fullUrl, msg);
       onNotify(dict.toast.committed, "success");
       await loadDir(currentUrl);
     } catch (err) {
@@ -131,8 +162,12 @@ export function RepoBrowser({
   };
 
   const handleCopyUrl = async (url: string) => {
-    await navigator.clipboard.writeText(url);
-    onNotify(dict.common.copied, "info");
+    try {
+      await navigator.clipboard.writeText(url);
+      onNotify(dict.common.copied, "info");
+    } catch (err) {
+      onError(err);
+    }
   };
 
   if (!initialUrl && !currentUrl) {

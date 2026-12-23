@@ -51,6 +51,8 @@ export function CheckoutModal({
         compatibleVersion: pristinesOnDemand ? "1.15" : compatVersion || null,
       });
       onClose();
+    } catch {
+      // Handled by caller
     } finally {
       setSubmitting(false);
     }

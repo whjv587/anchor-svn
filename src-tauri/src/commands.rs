@@ -258,9 +258,10 @@ pub async fn svn_revert(
     wc_path: String,
     paths: Vec<String>,
     recursive: bool,
+    auth: Option<AuthOptions>,
 ) -> Result<CommandOutputResult, SvnError> {
     let client = state.client(&app)?;
-    client.revert(&wc_path, &paths, recursive).await
+    client.revert(&wc_path, &paths, recursive, auth.as_ref()).await
 }
 
 #[tauri::command]
@@ -442,9 +443,10 @@ pub async fn svn_proplist(
     state: State<'_, AppState>,
     target: String,
     recursive: bool,
+    auth: Option<AuthOptions>,
 ) -> Result<Vec<PropertyItem>, SvnError> {
     let client = state.client(&app)?;
-    client.proplist(&target, recursive).await
+    client.proplist(&target, recursive, auth.as_ref()).await
 }
 
 #[tauri::command]
@@ -540,9 +542,10 @@ pub async fn svn_resolve(
     wc_path: String,
     paths: Vec<String>,
     accept: String,
+    auth: Option<AuthOptions>,
 ) -> Result<CommandOutputResult, SvnError> {
     let client = state.client(&app)?;
-    client.resolve(&wc_path, &paths, &accept).await
+    client.resolve(&wc_path, &paths, &accept, auth.as_ref()).await
 }
 
 #[tauri::command]
@@ -640,9 +643,12 @@ pub async fn svn_create_patch(
     wc_path: String,
     paths: Vec<String>,
     output_file: String,
+    auth: Option<AuthOptions>,
 ) -> Result<CommandOutputResult, SvnError> {
     let client = state.client(&app)?;
-    client.create_patch(&wc_path, &paths, &output_file).await
+    client
+        .create_patch(&wc_path, &paths, &output_file, auth.as_ref())
+        .await
 }
 
 #[tauri::command]
@@ -723,9 +729,10 @@ pub async fn shelf_create(
     name: String,
     message: String,
     revert_after: bool,
+    auth: Option<AuthOptions>,
 ) -> Result<ShelfItem, SvnError> {
     let client = state.client(&app)?;
-    let patch_text = client.raw_diff_text(&wc_path, &[]).await?;
+    let patch_text = client.raw_diff_text(&wc_path, &[], auth.as_ref()).await?;
     if patch_text.trim().is_empty() {
         return Err(SvnError::CommandFailed {
             code: None,
@@ -759,7 +766,7 @@ pub async fn shelf_create(
     };
 
     if revert_after {
-        let _ = client.revert(&wc_path, &[], true).await?;
+        let _ = client.revert(&wc_path, &[], true, auth.as_ref()).await?;
     }
 
     let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());

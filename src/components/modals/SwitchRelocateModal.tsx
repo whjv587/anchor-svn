@@ -36,6 +36,8 @@ export function SwitchRelocateModal({
         await onRelocate(fromUrl.trim(), toUrl.trim());
       }
       onClose();
+    } catch {
+      // Handled by caller
     } finally {
       setBusy(false);
     }

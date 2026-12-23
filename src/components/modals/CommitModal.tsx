@@ -53,6 +53,8 @@ export function CommitModal({
     try {
       await onSubmit(Array.from(selected), message.trim(), keepLocks);
       onClose();
+    } catch {
+      // Handled by caller
     } finally {
       setSubmitting(false);
     }

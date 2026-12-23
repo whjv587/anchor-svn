@@ -25,7 +25,20 @@ import {
 
 import { fmt, getDict } from "./i18n";
 import { baseName, isCommitableStatus, isModifiedLike, joinPath, parentDir } from "./lib/format";
-import { api, formatErrorMessage, parseStructuredError } from "./lib/tauri";
+import {
+  api,
+  formatErrorMessage,
+  parseStructuredError,
+  registerAuthPromptHandler,
+  type AuthPromptRequest,
+} from "./lib/tauri";
+import {
+  confirmDialog,
+  promptDialog,
+  registerDialogHandler,
+  type DialogRequest,
+  type DialogResult,
+} from "./lib/dialog";
 import type {
   ActiveTab,
   ActivityEvent,
@@ -58,6 +71,7 @@ import { WcInfoView } from "./components/WcInfoView";
 import { ActivityDrawer } from "./components/ActivityDrawer";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 
+import { AddRepoModal } from "./components/modals/AddRepoModal";
 import { CheckoutModal } from "./components/modals/CheckoutModal";
 import { CommitModal } from "./components/modals/CommitModal";
 import { BranchTagModal } from "./components/modals/BranchTagModal";
@@ -66,6 +80,7 @@ import { SwitchRelocateModal } from "./components/modals/SwitchRelocateModal";
 import { CleanupUpgradeModal } from "./components/modals/CleanupUpgradeModal";
 import { ConflictModal } from "./components/modals/ConflictModal";
 import { AuthModal } from "./components/modals/AuthModal";
+import { DialogModal } from "./components/modals/DialogModal";
 import { PatchExportModal } from "./components/modals/PatchExportModal";
 import { SettingsModal } from "./components/modals/SettingsModal";
 
@@ -77,6 +92,7 @@ interface Toast {
 
 type ModalState =
   | null
+  | { type: "addRepo" }
   | { type: "checkout"; initialUrl?: string }
   | { type: "commit" }
   | { type: "branchTag"; sourceUrl: string; revision?: string }
@@ -88,15 +104,19 @@ type ModalState =
   | { type: "create-patch" }
   | { type: "apply-patch" }
   | { type: "export"; source?: string; revision?: string }
-  | { type: "settings" }
-  | {
-      type: "auth";
-      mode: "auth" | "ssl";
-      realm?: string | null;
-      sslFailures?: string[];
-      message: string;
-      retry: (auth: AuthOptions) => void;
-    };
+  | { type: "settings" };
+
+interface PendingAuthModal {
+  id: number;
+  req: AuthPromptRequest;
+  resolve: (auth: AuthOptions | null) => void;
+}
+
+interface PendingDialogModal {
+  id: number;
+  req: DialogRequest;
+  resolve: (result: DialogResult) => void;
+}
 
 export default function App() {
   const [platform, setPlatform] = useState("macos");
@@ -133,9 +153,11 @@ export default function App() {
   const [sidebarWidth, setSidebarWidth] = useState(248);
 
   const [modal, setModal] = useState<ModalState>(null);
+  const [authModal, setAuthModal] = useState<PendingAuthModal | null>(null);
+  const [dialogModal, setDialogModal] = useState<PendingDialogModal | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const lastAuthRef = useRef<AuthOptions | null>(null);
+  const overlaySeqRef = useRef(0);
 
   const lang = config?.settings.language ?? "zh";
   const theme = config?.settings.theme ?? "system";
@@ -149,36 +171,32 @@ export default function App() {
     }, 3600);
   }, []);
 
+  // Register global auth & dialog handlers so every SVN call and view works seamlessly on WKWebView
+  useEffect(() => {
+    registerAuthPromptHandler(
+      (req) =>
+        new Promise<AuthOptions | null>((resolve) => {
+          overlaySeqRef.current += 1;
+          setAuthModal({ id: overlaySeqRef.current, req, resolve });
+        })
+    );
+    registerDialogHandler(
+      (req) =>
+        new Promise<DialogResult>((resolve) => {
+          overlaySeqRef.current += 1;
+          setDialogModal({ id: overlaySeqRef.current, req, resolve });
+        })
+    );
+    return () => {
+      registerAuthPromptHandler(null);
+      registerDialogHandler(null);
+    };
+  }, []);
+
   const handleError = useCallback(
-    (err: unknown, retryFn?: (auth: AuthOptions) => void) => {
+    (err: unknown) => {
       const s = parseStructuredError(err);
       if (s?.kind === "Cancelled") return;
-      if (s?.kind === "AuthRequired" && retryFn) {
-        setModal({
-          type: "auth",
-          mode: "auth",
-          realm: s.details.realm,
-          message: s.details.message,
-          retry: (auth) => {
-            lastAuthRef.current = auth;
-            retryFn(auth);
-          },
-        });
-        return;
-      }
-      if (s?.kind === "SslCertUntrusted" && retryFn) {
-        setModal({
-          type: "auth",
-          mode: "ssl",
-          sslFailures: s.details.failures,
-          message: s.details.message,
-          retry: (auth) => {
-            lastAuthRef.current = auth;
-            retryFn(auth);
-          },
-        });
-        return;
-      }
       if (s?.kind === "WorkingCopyLocked") {
         notify(dict.toast.lockedMsg, "warn");
         if (activeWcPath) setModal({ type: "cleanup", tab: "cleanup" });
@@ -256,19 +274,17 @@ export default function App() {
       }
       setDiffLoading(true);
       try {
-        const img = await api.imageDiff(wcPath, entry.relPath, lastAuthRef.current);
+        const img = await api.imageDiff(wcPath, entry.relPath);
         if (img) {
           setImageDiff(img);
           setDiff(null);
         } else {
           setImageDiff(null);
-          const d = await api.diffWorking(wcPath, [entry.relPath], ws, lastAuthRef.current);
+          const d = await api.diffWorking(wcPath, [entry.relPath], ws);
           setDiff(d);
         }
       } catch (err) {
-        handleError(err, (auth) => {
-          void api.diffWorking(wcPath, [entry.relPath], ws, auth).then(setDiff).catch(() => {});
-        });
+        handleError(err);
       } finally {
         setDiffLoading(false);
       }
@@ -277,13 +293,13 @@ export default function App() {
   );
 
   const refreshWc = useCallback(
-    async (wcPath: string, checkUpdates = false, incAll = includeAllFiles, auth = lastAuthRef.current) => {
+    async (wcPath: string, checkUpdates = false, incAll = includeAllFiles) => {
       setStatusLoading(true);
       setBusy(true);
       try {
         const [info, statuses] = await Promise.all([
-          api.wcInfo(wcPath, null, auth),
-          api.status(wcPath, checkUpdates, true, incAll, auth),
+          api.wcInfo(wcPath, null),
+          api.status(wcPath, checkUpdates, true, incAll),
         ]);
         setActiveWcInfo(info);
         setStatusEntries(statuses);
@@ -318,7 +334,7 @@ export default function App() {
           }
         }
       } catch (err) {
-        handleError(err, (a) => void refreshWc(wcPath, checkUpdates, incAll, a));
+        handleError(err);
       } finally {
         setStatusLoading(false);
         setBusy(false);
@@ -330,6 +346,7 @@ export default function App() {
   // When active WC changes, load it and attach watcher
   useEffect(() => {
     if (!activeWcPath) {
+      setActiveWcInfo(null);
       void api.watchWorkingCopy(null);
       return;
     }
@@ -367,9 +384,21 @@ export default function App() {
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && modal) {
-        setModal(null);
-        return;
+      if (e.key === "Escape") {
+        if (authModal) {
+          authModal.resolve(null);
+          setAuthModal(null);
+          return;
+        }
+        if (dialogModal) {
+          dialogModal.resolve(dialogModal.req.kind === "confirm" ? false : null);
+          setDialogModal(null);
+          return;
+        }
+        if (modal) {
+          setModal(null);
+          return;
+        }
       }
       if (!(e.metaKey || e.ctrlKey)) return;
       const k = e.key.toLowerCase();
@@ -399,7 +428,7 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeWcPath, includeAllFiles, modal, refreshWc]);
+  }, [activeWcPath, authModal, dialogModal, includeAllFiles, modal, refreshWc]);
 
   const handleOpenExistingWc = async () => {
     const selected = await open({ directory: true, multiple: false });
@@ -446,10 +475,11 @@ export default function App() {
     }
   };
 
-  const handleAddRepo = async () => {
-    const url = window.prompt(dict.common.url, "https://");
-    if (!url?.trim()) return;
-    const name = window.prompt(dict.common.name, baseName(url.trim())) || baseName(url.trim());
+  const handleAddRepo = () => {
+    setModal({ type: "addRepo" });
+  };
+
+  const handleSubmitAddRepo = async (url: string, name: string) => {
     try {
       const updated = await api.upsertRepository({
         id: crypto.randomUUID(),
@@ -462,13 +492,14 @@ export default function App() {
       setActiveTab("repo");
     } catch (err) {
       handleError(err);
+      throw err;
     }
   };
 
-  const handleCheckout = async (opts: CheckoutOptions, auth?: AuthOptions) => {
+  const handleCheckout = async (opts: CheckoutOptions) => {
     setBusy(true);
     try {
-      await api.checkout({ ...opts, auth: auth ?? lastAuthRef.current });
+      await api.checkout(opts);
       notify(dict.toast.checkedOut, "success");
       const info = await api.wcInfo(opts.targetDir);
       const updated = await api.upsertWorkingCopy({
@@ -484,39 +515,39 @@ export default function App() {
       setActiveWcPath(opts.targetDir);
       setActiveTab("status");
     } catch (err) {
-      handleError(err, (a) => void handleCheckout(opts, a));
+      handleError(err);
       throw err;
     } finally {
       setBusy(false);
     }
   };
 
-  const handleUpdate = async (revision?: string, auth?: AuthOptions) => {
+  const handleUpdate = async (revision?: string) => {
     if (!activeWcPath) return;
     setBusy(true);
     try {
-      await api.update(activeWcPath, [], revision ?? null, null, false, auth ?? lastAuthRef.current);
+      await api.update(activeWcPath, [], revision ?? null, null, false);
       notify(dict.toast.updated, "success");
       await refreshWc(activeWcPath, false, includeAllFiles);
     } catch (err) {
-      handleError(err, (a) => void handleUpdate(revision, a));
+      handleError(err);
     } finally {
       setBusy(false);
     }
   };
 
-  const handleCommit = async (paths: string[], message: string, keepLocks: boolean, auth?: AuthOptions) => {
+  const handleCommit = async (paths: string[], message: string, keepLocks: boolean) => {
     if (!activeWcPath) return;
     setBusy(true);
     try {
-      await api.commit(activeWcPath, paths, message, keepLocks, null, auth ?? lastAuthRef.current);
+      await api.commit(activeWcPath, paths, message, keepLocks, null);
       notify(dict.toast.committed, "success");
       const cfg = await api.getConfig();
       setConfig(cfg);
       setSelectedPaths(new Set());
       await refreshWc(activeWcPath, false, includeAllFiles);
     } catch (err) {
-      handleError(err, (a) => void handleCommit(paths, message, keepLocks, a));
+      handleError(err);
       throw err;
     } finally {
       setBusy(false);
@@ -528,16 +559,16 @@ export default function App() {
     dst: string,
     message: string,
     revision: string | null,
-    parents: boolean,
-    auth?: AuthOptions
+    parents: boolean
   ) => {
     setBusy(true);
     try {
-      await api.copy(src, dst, message, revision, parents, auth ?? lastAuthRef.current);
+      await api.copy(src, dst, message, revision, parents);
       notify(dict.toast.committed, "success");
       if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
     } catch (err) {
-      handleError(err, (a) => void handleBranchTag(src, dst, message, revision, parents, a));
+      handleError(err);
+      throw err;
     } finally {
       setBusy(false);
     }
@@ -546,7 +577,7 @@ export default function App() {
   const handleMerge = async (opts: MergeOptions): Promise<CommandOutputResult> => {
     setBusy(true);
     try {
-      const res = await api.merge({ ...opts, auth: lastAuthRef.current });
+      const res = await api.merge(opts);
       if (!opts.dryRun) {
         notify(dict.toast.merged, "success");
         if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
@@ -564,11 +595,12 @@ export default function App() {
     if (!activeWcPath) return;
     setBusy(true);
     try {
-      await api.switchUrl(activeWcPath, url, revision, ignoreAncestry, lastAuthRef.current);
+      await api.switchUrl(activeWcPath, url, revision, ignoreAncestry);
       notify(dict.toast.switched, "success");
       await refreshWc(activeWcPath, false, includeAllFiles);
     } catch (err) {
       handleError(err);
+      throw err;
     } finally {
       setBusy(false);
     }
@@ -578,11 +610,12 @@ export default function App() {
     if (!activeWcPath) return;
     setBusy(true);
     try {
-      await api.relocate(activeWcPath, fromUrl, toUrl, lastAuthRef.current);
+      await api.relocate(activeWcPath, fromUrl, toUrl);
       notify(dict.toast.relocated, "success");
       await refreshWc(activeWcPath, false, includeAllFiles);
     } catch (err) {
       handleError(err);
+      throw err;
     } finally {
       setBusy(false);
     }
@@ -676,7 +709,13 @@ export default function App() {
         icon: <RotateCcw size={13} />,
         disabled: isUnversioned,
         onClick: async () => {
-          if (!window.confirm(fmt(dict.status.confirmRevert, { count: targets.length }))) return;
+          const ok = await confirmDialog({
+            title: dict.status.ctxRevert,
+            message: fmt(dict.status.confirmRevert, { count: targets.length }),
+            confirmLabel: dict.common.confirm,
+            danger: true,
+          });
+          if (!ok) return;
           try {
             await api.revert(activeWcPath, targets, true);
             notify(dict.toast.reverted, "success");
@@ -735,10 +774,22 @@ export default function App() {
         icon: <GitBranch size={13} />,
         disabled: isUnversioned || targets.length !== 1,
         onClick: async () => {
-          const dst = window.prompt(dict.status.renamePrompt, entry.relPath);
-          if (!dst?.trim() || dst.trim() === entry.relPath) return;
+          const res = await promptDialog({
+            title: dict.status.ctxRename,
+            fields: [
+              {
+                key: "dst",
+                label: dict.status.renamePrompt,
+                defaultValue: entry.relPath,
+                required: true,
+                monospace: true,
+              },
+            ],
+          });
+          const dst = res?.dst?.trim();
+          if (!dst || dst === entry.relPath) return;
           try {
-            await api.move(activeWcPath, entry.relPath, dst.trim());
+            await api.move(activeWcPath, entry.relPath, dst);
             await refreshWc(activeWcPath, false, includeAllFiles);
           } catch (err) {
             handleError(err);
@@ -751,7 +802,13 @@ export default function App() {
         icon: <Trash2 size={13} />,
         danger: true,
         onClick: async () => {
-          if (!window.confirm(fmt(dict.status.confirmDelete, { count: targets.length }))) return;
+          const ok = await confirmDialog({
+            title: dict.status.ctxDelete,
+            message: fmt(dict.status.confirmDelete, { count: targets.length }),
+            confirmLabel: dict.common.delete,
+            danger: true,
+          });
+          if (!ok) return;
           try {
             await api.delete(activeWcPath, targets, false, false);
             await refreshWc(activeWcPath, false, includeAllFiles);
@@ -782,7 +839,7 @@ export default function App() {
             icon: <Unlock size={13} />,
             onClick: async () => {
               try {
-                await api.unlock(activeWcPath, targets, false, lastAuthRef.current);
+                await api.unlock(activeWcPath, targets, false);
                 await refreshWc(activeWcPath, false, includeAllFiles);
               } catch (err) {
                 handleError(err);
@@ -795,10 +852,19 @@ export default function App() {
             icon: <Lock size={13} />,
             disabled: isUnversioned,
             onClick: async () => {
-              const msg = window.prompt(dict.status.lockPrompt, "");
-              if (msg === null) return;
+              const res = await promptDialog({
+                title: dict.status.ctxLock,
+                fields: [
+                  {
+                    key: "msg",
+                    label: dict.status.lockPrompt,
+                    defaultValue: "",
+                  },
+                ],
+              });
+              if (!res) return;
               try {
-                await api.lock(activeWcPath, targets, msg, false, lastAuthRef.current);
+                await api.lock(activeWcPath, targets, res.msg ?? "", false);
                 await refreshWc(activeWcPath, false, includeAllFiles);
               } catch (err) {
                 handleError(err);
@@ -811,10 +877,21 @@ export default function App() {
         icon: <Archive size={13} />,
         disabled: isUnversioned,
         onClick: async () => {
-          const name = window.prompt(dict.status.changelistPrompt, entry.changelist || "wip");
-          if (!name?.trim()) return;
+          const res = await promptDialog({
+            title: dict.status.ctxChangelist,
+            fields: [
+              {
+                key: "name",
+                label: dict.status.changelistPrompt,
+                defaultValue: entry.changelist || "wip",
+                required: true,
+              },
+            ],
+          });
+          const name = res?.name?.trim();
+          if (!name) return;
           try {
-            await api.changelistAdd(activeWcPath, name.trim(), targets);
+            await api.changelistAdd(activeWcPath, name, targets);
             await refreshWc(activeWcPath, false, includeAllFiles);
           } catch (err) {
             handleError(err);
@@ -1314,6 +1391,14 @@ export default function App() {
       )}
 
       {/* Modals */}
+      {modal?.type === "addRepo" && (
+        <AddRepoModal
+          dict={dict}
+          onSubmit={handleSubmitAddRepo}
+          onClose={() => setModal(null)}
+        />
+      )}
+
       {modal?.type === "checkout" && (
         <CheckoutModal
           dict={dict}
@@ -1413,6 +1498,7 @@ export default function App() {
                     notify(dict.toast.patchSaved, "success");
                   } catch (err) {
                     handleError(err);
+                    throw err;
                   }
                 }
               : undefined
@@ -1426,30 +1512,20 @@ export default function App() {
                     if (!dryRun) await refreshWc(activeWcPath, false, includeAllFiles);
                   } catch (err) {
                     handleError(err);
+                    throw err;
                   }
                 }
               : undefined
           }
           onExport={async (src, dst, rev, force) => {
             try {
-              await api.exportCopy(src, dst, rev, force, lastAuthRef.current);
+              await api.exportCopy(src, dst, rev, force);
               notify(dict.toast.exported, "success");
             } catch (err) {
               handleError(err);
+              throw err;
             }
           }}
-          onClose={() => setModal(null)}
-        />
-      )}
-
-      {modal?.type === "auth" && (
-        <AuthModal
-          dict={dict}
-          mode={modal.mode}
-          realm={modal.realm}
-          sslFailures={modal.sslFailures}
-          message={modal.message}
-          onRetry={modal.retry}
           onClose={() => setModal(null)}
         />
       )}
@@ -1461,6 +1537,42 @@ export default function App() {
           svnVersion={svnVersion}
           onSave={handleSaveSettings}
           onClose={() => setModal(null)}
+        />
+      )}
+
+      {/* Independent topmost overlays (never clobber underlying modals) */}
+      {dialogModal && (
+        <DialogModal
+          key={dialogModal.id}
+          dict={dict}
+          request={dialogModal.req}
+          onResolve={(result) => {
+            const current = dialogModal;
+            setDialogModal(null);
+            current.resolve(result);
+          }}
+        />
+      )}
+
+      {authModal && (
+        <AuthModal
+          key={authModal.id}
+          dict={dict}
+          mode={authModal.req.mode}
+          realm={authModal.req.realm}
+          sslFailures={authModal.req.sslFailures}
+          initialUsername={authModal.req.initialUsername}
+          message={authModal.req.message}
+          onRetry={(auth) => {
+            const current = authModal;
+            setAuthModal(null);
+            current.resolve(auth);
+          }}
+          onClose={() => {
+            const current = authModal;
+            setAuthModal(null);
+            current.resolve(null);
+          }}
         />
       )}
 
