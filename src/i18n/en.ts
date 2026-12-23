@@ -54,6 +54,10 @@ export const en: I18nDict = {
     createLocalRepo: "Create Local Demo Repo",
     addRepo: "Add Repository Bookmark",
     removeFromList: "Remove from List",
+    confirmRemoveWcTitle: "Remove Working Copy",
+    confirmRemoveWc: "Remove working copy “{name}” from the list? Local files on disk will not be deleted.",
+    confirmRemoveRepoTitle: "Remove Repository Bookmark",
+    confirmRemoveRepo: "Remove repository bookmark “{name}” from the list? The remote SVN repository will not be affected.",
     pristineOff: "On-Demand",
     pristineOn: "Full",
     svnMissing: "SVN not found",
@@ -433,5 +437,7 @@ export const en: I18nDict = {
     patchSaved: "Patch saved",
     patchApplied: "Patch applied",
     exported: "Export completed",
+    wcRemoved: "Working copy removed from list",
+    repoRemoved: "Repository bookmark removed from list",
   },
 };

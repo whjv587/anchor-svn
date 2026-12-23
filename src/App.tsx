@@ -303,6 +303,17 @@ export default function App() {
         ]);
         setActiveWcInfo(info);
         setStatusEntries(statuses);
+        setSelectedPaths((prev) => {
+          if (prev.size === 0) return prev;
+          const valid = new Set(statuses.map((s) => s.relPath));
+          let changed = false;
+          const next = new Set<string>();
+          for (const p of prev) {
+            if (valid.has(p)) next.add(p);
+            else changed = true;
+          }
+          return changed ? next : prev;
+        });
 
         const modCount = statuses.filter((s) => isModifiedLike(s.itemStatus, s.propsStatus, s.treeConflicted)).length;
         const confCount = statuses.filter((s) => s.itemStatus === "conflicted" || s.propsStatus === "conflicted" || s.treeConflicted).length;
@@ -445,6 +456,7 @@ export default function App() {
         lastOpened: new Date().toISOString(),
       });
       setConfig(updated);
+      setActiveRepoUrl(null);
       setActiveWcPath(selected);
       setActiveTab("status");
     } catch (err) {
@@ -512,6 +524,7 @@ export default function App() {
         lastOpened: new Date().toISOString(),
       });
       setConfig(updated);
+      setActiveRepoUrl(null);
       setActiveWcPath(opts.targetDir);
       setActiveTab("status");
     } catch (err) {
@@ -540,6 +553,17 @@ export default function App() {
     if (!activeWcPath) return;
     setBusy(true);
     try {
+      const entryMap = new Map(statusEntries.map((e) => [e.relPath, e]));
+      const unversionedPaths = paths.filter((p) => entryMap.get(p)?.itemStatus === "unversioned");
+      const missingPaths = paths.filter((p) => entryMap.get(p)?.itemStatus === "missing");
+
+      if (unversionedPaths.length > 0) {
+        await api.add(activeWcPath, unversionedPaths, false, true);
+      }
+      if (missingPaths.length > 0) {
+        await api.delete(activeWcPath, missingPaths, false, false);
+      }
+
       await api.commit(activeWcPath, paths, message, keepLocks, null);
       notify(dict.toast.committed, "success");
       const cfg = await api.getConfig();
@@ -963,6 +987,86 @@ export default function App() {
     setContextMenu({ x: e.clientX, y: e.clientY, items });
   };
 
+  const handleRemoveWc = async (wc: WorkingCopyBookmark) => {
+    const ok = await confirmDialog({
+      title: dict.sidebar.confirmRemoveWcTitle,
+      message: fmt(dict.sidebar.confirmRemoveWc, { name: wc.name }),
+      confirmLabel: dict.sidebar.removeFromList,
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const updated = await api.removeWorkingCopy(wc.id);
+      setConfig(updated);
+      setWcChangeCounts((prev) => {
+        const next = { ...prev };
+        delete next[wc.path];
+        return next;
+      });
+      if (activeWcPath === wc.path) {
+        const nextWcPath = updated.workingCopies[0]?.path ?? null;
+        setActiveWcPath(nextWcPath);
+        setActiveWcInfo(null);
+        setStatusEntries([]);
+        setFocusedEntry(null);
+        setSelectedPaths(new Set());
+        setDiff(null);
+        setImageDiff(null);
+        setBlameTarget("");
+        setPropsTarget("");
+        setLogHighlightRev(null);
+        if (!nextWcPath) {
+          if (updated.repositories.length > 0 && activeRepoUrl) {
+            setActiveTab("repo");
+          } else {
+            setLogTarget("");
+            setActiveTab("status");
+          }
+        } else {
+          setActiveRepoUrl(null);
+          setActiveTab("status");
+        }
+      }
+      notify(dict.toast.wcRemoved, "info");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleRemoveRepo = async (repo: RepoBookmark) => {
+    const ok = await confirmDialog({
+      title: dict.sidebar.confirmRemoveRepoTitle,
+      message: fmt(dict.sidebar.confirmRemoveRepo, { name: repo.name }),
+      confirmLabel: dict.sidebar.removeFromList,
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const updated = await api.removeRepository(repo.id);
+      setConfig(updated);
+      if (activeRepoUrl === repo.url) {
+        const nextRepoUrl = updated.repositories[0]?.url ?? null;
+        setActiveRepoUrl(nextRepoUrl);
+        setLogHighlightRev(null);
+        if (!activeWcPath) {
+          if (nextRepoUrl) {
+            setLogTarget(nextRepoUrl);
+            setActiveTab("repo");
+          } else if (updated.workingCopies.length > 0) {
+            setActiveWcPath(updated.workingCopies[0].path);
+            setActiveTab("status");
+          } else {
+            setLogTarget("");
+            setActiveTab("status");
+          }
+        }
+      }
+      notify(dict.toast.repoRemoved, "info");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
   const openWcContextMenu = (e: React.MouseEvent, wc: WorkingCopyBookmark) => {
     e.preventDefault();
     setContextMenu({
@@ -986,6 +1090,7 @@ export default function App() {
           label: dict.common.refresh,
           icon: <RefreshCw size={13} />,
           onClick: () => {
+            setActiveRepoUrl(null);
             setActiveWcPath(wc.path);
             void refreshWc(wc.path, false, includeAllFiles);
           },
@@ -996,15 +1101,7 @@ export default function App() {
           label: dict.sidebar.removeFromList,
           icon: <Trash2 size={13} />,
           danger: true,
-          onClick: async () => {
-            const updated = await api.removeWorkingCopy(wc.id);
-            setConfig(updated);
-            if (activeWcPath === wc.path) {
-              setActiveWcPath(updated.workingCopies[0]?.path ?? null);
-              setActiveWcInfo(null);
-              setStatusEntries([]);
-            }
-          },
+          onClick: () => void handleRemoveWc(wc),
         },
       ],
     });
@@ -1037,11 +1134,7 @@ export default function App() {
           label: dict.sidebar.removeFromList,
           icon: <Trash2 size={13} />,
           danger: true,
-          onClick: async () => {
-            const updated = await api.removeRepository(repo.id);
-            setConfig(updated);
-            if (activeRepoUrl === repo.url) setActiveRepoUrl(null);
-          },
+          onClick: () => void handleRemoveRepo(repo),
         },
       ],
     });
@@ -1087,7 +1180,15 @@ export default function App() {
     { id: "info", label: dict.tabs.info, icon: <Info size={13} /> },
   ];
 
-  const repoBrowserInitialUrl = activeRepoUrl || activeWcInfo?.repoRoot || activeWcInfo?.url || "";
+  const activeWcBookmark = useMemo(
+    () => config?.workingCopies.find((w) => w.path === activeWcPath) ?? null,
+    [config, activeWcPath]
+  );
+
+  // Always prefer the active working copy's exact full URL (including branch/subdir)
+  // over repository root so path-restricted authz rules never cause false 403/auth errors.
+  const repoBrowserInitialUrl =
+    activeWcInfo?.url || activeWcBookmark?.url || activeWcInfo?.repoRoot || "";
 
   return (
     <div className="app-shell">
@@ -1130,6 +1231,7 @@ export default function App() {
           wcChangeCounts={wcChangeCounts}
           svnVersion={svnVersion}
           onSelectWc={(wc) => {
+            setActiveRepoUrl(null);
             setActiveWcPath(wc.path);
             setActiveTab("status");
           }}
@@ -1138,10 +1240,12 @@ export default function App() {
             setActiveRepoUrl(repo.url);
             setActiveTab("repo");
           }}
+          onRemoveWc={(wc) => void handleRemoveWc(wc)}
+          onRemoveRepo={(repo) => void handleRemoveRepo(repo)}
           onCheckout={() => setModal({ type: "checkout" })}
           onOpenExistingWc={() => void handleOpenExistingWc()}
           onCreateLocalRepo={() => void handleCreateLocalRepo()}
-          onAddRepo={() => void handleAddRepo()}
+          onAddRepo={() => handleAddRepo()}
           onOpenSettings={() => setModal({ type: "settings" })}
           onWcContextMenu={openWcContextMenu}
           onRepoContextMenu={openRepoContextMenu}
@@ -1156,7 +1260,7 @@ export default function App() {
               svnVersion={svnVersion}
               onCheckout={() => setModal({ type: "checkout" })}
               onOpenExisting={() => void handleOpenExistingWc()}
-              onBrowseRepo={() => void handleAddRepo()}
+              onBrowseRepo={() => handleAddRepo()}
               onCreateDemoRepo={() => void handleCreateLocalRepo()}
               onOpenSettings={() => setModal({ type: "settings" })}
             />
@@ -1187,7 +1291,6 @@ export default function App() {
                 <LogView
                   dict={dict}
                   target={logTarget || activeRepoUrl}
-                  repoRoot={activeRepoUrl}
                   highlightRev={logHighlightRev}
                   onBranchFromRev={(rev) =>
                     setModal({ type: "branchTag", sourceUrl: logTarget || activeRepoUrl, revision: String(rev) })

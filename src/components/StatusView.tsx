@@ -32,7 +32,7 @@ interface StatusViewProps {
   includeAll: boolean;
   onToggleIncludeAll: () => void;
   selectedPaths: Set<string>;
-  onSelectPaths: (paths: Set<string>) => void;
+  onSelectPaths: React.Dispatch<React.SetStateAction<Set<string>>>;
   focusedPath: string | null;
   onFocusPath: (entry: StatusEntry) => void;
   diff: DiffResult | null;
@@ -198,21 +198,34 @@ export function StatusView({
   const treeNodes = useMemo(() => buildTree(filtered), [filtered]);
 
   const toggleSelect = (relPath: string) => {
-    const next = new Set(selectedPaths);
-    if (next.has(relPath)) next.delete(relPath);
-    else next.add(relPath);
-    onSelectPaths(next);
+    onSelectPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(relPath)) next.delete(relPath);
+      else next.add(relPath);
+      return next;
+    });
   };
 
+  const visibleSelectable = useMemo(() => {
+    const commitableVisible = filtered.filter((e) => isCommitableStatus(e.itemStatus, e.propsStatus));
+    return commitableVisible.length > 0 ? commitableVisible : filtered;
+  }, [filtered]);
+
+  const allVisibleSelected =
+    visibleSelectable.length > 0 && visibleSelectable.every((e) => selectedPaths.has(e.relPath));
+
   const toggleAllVisible = () => {
-    const allSelected = filtered.length > 0 && filtered.every((e) => selectedPaths.has(e.relPath));
-    const next = new Set(selectedPaths);
-    if (allSelected) {
-      filtered.forEach((e) => next.delete(e.relPath));
-    } else {
-      filtered.forEach((e) => next.add(e.relPath));
-    }
-    onSelectPaths(next);
+    onSelectPaths((prev) => {
+      const allSelected =
+        visibleSelectable.length > 0 && visibleSelectable.every((e) => prev.has(e.relPath));
+      const next = new Set(prev);
+      if (allSelected) {
+        visibleSelectable.forEach((e) => next.delete(e.relPath));
+      } else {
+        visibleSelectable.forEach((e) => next.add(e.relPath));
+      }
+      return next;
+    });
   };
 
   const startSplitDrag = (e: React.MouseEvent) => {
@@ -282,6 +295,15 @@ export function StatusView({
               collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />
             ) : (
               <span style={{ width: 13 }} />
+            )}
+            {entry && (
+              <input
+                type="checkbox"
+                checked={selectedPaths.has(entry.relPath)}
+                onClick={(ev) => ev.stopPropagation()}
+                onChange={() => toggleSelect(entry.relPath)}
+                style={{ flexShrink: 0 }}
+              />
             )}
             {node.isDir ? (
               <Folder size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
@@ -387,7 +409,7 @@ export function StatusView({
                     <th style={{ width: 28 }}>
                       <input
                         type="checkbox"
-                        checked={filtered.length > 0 && filtered.every((e) => selectedPaths.has(e.relPath))}
+                        checked={allVisibleSelected}
                         onChange={toggleAllVisible}
                       />
                     </th>

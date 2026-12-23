@@ -6,6 +6,7 @@ import {
   FolderPlus,
   Plus,
   Server,
+  X,
 } from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
 import type { RepoBookmark, SvnVersionInfo, WorkingCopyBookmark } from "../types/svn";
@@ -22,6 +23,8 @@ interface SidebarProps {
   svnVersion: SvnVersionInfo | null;
   onSelectWc: (wc: WorkingCopyBookmark) => void;
   onSelectRepo: (repo: RepoBookmark) => void;
+  onRemoveWc: (wc: WorkingCopyBookmark) => void;
+  onRemoveRepo: (repo: RepoBookmark) => void;
   onCheckout: () => void;
   onOpenExistingWc: () => void;
   onCreateLocalRepo: () => void;
@@ -42,6 +45,8 @@ export function Sidebar({
   svnVersion,
   onSelectWc,
   onSelectRepo,
+  onRemoveWc,
+  onRemoveRepo,
   onCheckout,
   onOpenExistingWc,
   onCreateLocalRepo,
@@ -78,10 +83,18 @@ export function Sidebar({
                 const counts = wcChangeCounts[wc.path];
                 const isActive = activeWcPath === wc.path;
                 return (
-                  <button
+                  <div
                     key={wc.id}
                     className={`sidebar-item ${isActive ? "active" : ""}`}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => onSelectWc(wc)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelectWc(wc);
+                      }
+                    }}
                     onContextMenu={(e) => onWcContextMenu(e, wc)}
                     title={wc.path}
                   >
@@ -107,7 +120,19 @@ export function Sidebar({
                     ) : counts && counts.modified > 0 ? (
                       <span className="badge-count warn">{counts.modified}</span>
                     ) : null}
-                  </button>
+                    <button
+                      type="button"
+                      className="sidebar-remove-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveWc(wc);
+                      }}
+                      title={dict.sidebar.removeFromList}
+                      aria-label={dict.sidebar.removeFromList}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
                 );
               })
             )}
@@ -132,10 +157,18 @@ export function Sidebar({
               repositories.map((repo) => {
                 const isActive = !activeWcPath && activeRepoUrl === repo.url;
                 return (
-                  <button
+                  <div
                     key={repo.id}
                     className={`sidebar-item ${isActive ? "active" : ""}`}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => onSelectRepo(repo)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onSelectRepo(repo);
+                      }
+                    }}
                     onContextMenu={(e) => onRepoContextMenu(e, repo)}
                     title={repo.url}
                   >
@@ -144,7 +177,19 @@ export function Sidebar({
                       <div className="sidebar-item-name">{repo.name}</div>
                       <div className="sidebar-item-sub">{repo.url}</div>
                     </div>
-                  </button>
+                    <button
+                      type="button"
+                      className="sidebar-remove-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRemoveRepo(repo);
+                      }}
+                      title={dict.sidebar.removeFromList}
+                      aria-label={dict.sidebar.removeFromList}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
                 );
               })
             )}

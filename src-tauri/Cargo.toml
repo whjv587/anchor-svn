@@ -1,6 +1,6 @@
 [package]
 name = "anchor-svn"
-version = "0.3.0"
+version = "0.3.1"
 description = "High-performance cross-platform SVN 1.15 GUI client"
 authors = ["AnchorSVN"]
 edition = "2021"

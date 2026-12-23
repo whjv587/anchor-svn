@@ -66,7 +66,9 @@ impl ConfigStore {
     }
 
     pub fn remove_working_copy(&mut self, id: &str) -> Result<(), SvnError> {
-        self.data.working_copies.retain(|wc| wc.id != id);
+        self.data
+            .working_copies
+            .retain(|wc| wc.id != id && wc.path != id);
         self.save()
     }
 
@@ -126,5 +128,49 @@ impl ConfigStore {
 
     pub fn get_shelf(&self, id: &str) -> Option<&ShelfItem> {
         self.data.shelves.iter().find(|s| s.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn upserts_and_removes_working_copy_and_repository() {
+        let tmp = TempDir::new().unwrap();
+        let mut store = ConfigStore::load(tmp.path().to_path_buf());
+
+        store
+            .upsert_working_copy(WorkingCopyBookmark {
+                id: "/tmp/wc1".into(),
+                name: "wc1".into(),
+                path: "/tmp/wc1".into(),
+                url: Some("https://svn.example.com/repo/branches/feat".into()),
+                wc_format: Some(32),
+                store_pristine: Some(false),
+                last_opened: "2026-12-23T00:00:00Z".into(),
+            })
+            .unwrap();
+        assert_eq!(store.data.working_copies.len(), 1);
+
+        store.remove_working_copy("/tmp/wc1").unwrap();
+        assert!(store.data.working_copies.is_empty());
+
+        store
+            .upsert_repository(RepoBookmark {
+                id: "repo-1".into(),
+                name: "feat".into(),
+                url: "https://svn.example.com/repo/branches/feat".into(),
+            })
+            .unwrap();
+        assert_eq!(store.data.repositories.len(), 1);
+
+        store.remove_repository("repo-1").unwrap();
+        assert!(store.data.repositories.is_empty());
+
+        let reloaded = ConfigStore::load(tmp.path().to_path_buf());
+        assert!(reloaded.data.working_copies.is_empty());
+        assert!(reloaded.data.repositories.is_empty());
     }
 }

@@ -3,7 +3,7 @@ import { X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import type { StatusEntry } from "../../types/svn";
 import { fmt } from "../../i18n";
-import { isCommitableStatus, statusCssClass } from "../../lib/format";
+import { isCommitableStatus, isTrackedCommitableStatus, statusCssClass } from "../../lib/format";
 
 interface CommitModalProps {
   dict: I18nDict;
@@ -30,7 +30,9 @@ export function CommitModal({
   const [selected, setSelected] = useState<Set<string>>(() => {
     const initial = new Set<string>();
     for (const e of commitable) {
-      if (preselected.size === 0 || preselected.has(e.relPath)) {
+      if (preselected.size > 0) {
+        if (preselected.has(e.relPath)) initial.add(e.relPath);
+      } else if (isTrackedCommitableStatus(e.itemStatus, e.propsStatus)) {
         initial.add(e.relPath);
       }
     }

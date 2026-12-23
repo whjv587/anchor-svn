@@ -52,6 +52,10 @@ export const zh = {
     createLocalRepo: "创建本地演示仓库",
     addRepo: "添加仓库书签",
     removeFromList: "从列表移除",
+    confirmRemoveWcTitle: "移除工作副本",
+    confirmRemoveWc: "确定要从列表中移除工作副本 “{name}” 吗？这不会删除本地磁盘上的文件。",
+    confirmRemoveRepoTitle: "移除远程仓库书签",
+    confirmRemoveRepo: "确定要从列表中移除远程仓库书签 “{name}” 吗？这不会影响远程 SVN 仓库。",
     pristineOff: "按需",
     pristineOn: "完整",
     svnMissing: "未检测到 SVN",
@@ -431,6 +435,8 @@ export const zh = {
     patchSaved: "补丁已保存",
     patchApplied: "补丁已应用",
     exported: "导出完成",
+    wcRemoved: "已从列表移除工作副本",
+    repoRemoved: "已从列表移除远程仓库书签",
   },
 };
 

@@ -330,6 +330,7 @@ button:disabled {
   color: var(--text-secondary);
   text-align: left;
   width: 100%;
+  cursor: pointer;
   transition: background 0.1s ease, color 0.1s ease;
 }
 
@@ -341,6 +342,34 @@ button:disabled {
 .sidebar-item.active {
   background: var(--bg-surface-active);
   color: var(--text-primary);
+}
+
+.sidebar-remove-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+  opacity: 0;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.sidebar-item.active .sidebar-remove-btn {
+  opacity: 0.45;
+}
+
+.sidebar-item:hover .sidebar-remove-btn,
+.sidebar-item:focus-within .sidebar-remove-btn,
+.sidebar-remove-btn:focus-visible {
+  opacity: 1;
+}
+
+.sidebar-remove-btn:hover {
+  background: var(--status-deleted-bg);
+  color: var(--status-deleted);
 }
 
 .sidebar-item-main {

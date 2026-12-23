@@ -73,6 +73,9 @@ export function RepoBrowser({
 
   useEffect(() => {
     if (initialUrl) {
+      setEntries([]);
+      setSelected(null);
+      setFilePreview(null);
       setUrlInput(initialUrl);
       setCurrentUrl(initialUrl);
       void loadDir(initialUrl, "HEAD");

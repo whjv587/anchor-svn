@@ -113,8 +113,14 @@ export function isModifiedLike(itemStatus: string, propsStatus: string, treeConf
   return false;
 }
 
-export function isCommitableStatus(itemStatus: string, propsStatus: string): boolean {
+export function isTrackedCommitableStatus(itemStatus: string, propsStatus: string): boolean {
   if (["modified", "added", "deleted", "replaced"].includes(itemStatus)) return true;
-  if (["modified"].includes(propsStatus)) return true;
+  if (propsStatus === "modified") return true;
+  return false;
+}
+
+export function isCommitableStatus(itemStatus: string, propsStatus: string): boolean {
+  if (isTrackedCommitableStatus(itemStatus, propsStatus)) return true;
+  if (["unversioned", "missing"].includes(itemStatus)) return true;
   return false;
 }

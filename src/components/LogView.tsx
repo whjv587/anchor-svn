@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   Download,
@@ -59,6 +59,7 @@ export function LogView({
   const [diffLoading, setDiffLoading] = useState(false);
   const [ignoreWs, setIgnoreWs] = useState(false);
   const [focusedDiffTarget, setFocusedDiffTarget] = useState<string | null>(null);
+  const resolvedRootRef = useRef<{ target: string; root: string } | null>(null);
 
   const loadLogs = async (lim = limit, searchText = search) => {
     if (!target) return;
@@ -106,6 +107,7 @@ export function LogView({
     setSelectedRevs([]);
     setDiff(null);
     setFocusedDiffTarget(null);
+    resolvedRootRef.current = null;
   }, [target]);
 
   useEffect(() => {
@@ -116,7 +118,19 @@ export function LogView({
   const loadRevDiff = async (rev: number, path?: string | null, ws = ignoreWs) => {
     setDiffLoading(true);
     try {
-      const diffTarget = path && repoRoot ? `${repoRoot.replace(/\/+$/, "")}${path}` : target;
+      let effectiveRoot = repoRoot || null;
+      if (path && !effectiveRoot) {
+        if (resolvedRootRef.current?.target === target) {
+          effectiveRoot = resolvedRootRef.current.root;
+        } else {
+          const info = await api.wcInfo(target);
+          effectiveRoot = info.repoRoot || null;
+          if (effectiveRoot) {
+            resolvedRootRef.current = { target, root: effectiveRoot };
+          }
+        }
+      }
+      const diffTarget = path && effectiveRoot ? `${effectiveRoot.replace(/\/+$/, "")}${path}` : target;
       setFocusedDiffTarget(path || null);
       const res = await api.diffRevisions(diffTarget, null, null, rev, ws);
       setDiff(res);
