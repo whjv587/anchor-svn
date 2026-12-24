@@ -269,7 +269,9 @@ export function LogView({
             <ViewSkeleton variant="table" label={dict.loading.loadingLog} rows={8} />
           ) : logs.length === 0 ? (
             <div className="empty-state">
-              <History size={22} />
+              <div className="empty-state-icon">
+                <History size={22} />
+              </div>
               <strong>{dict.log.noLogs}</strong>
             </div>
           ) : (

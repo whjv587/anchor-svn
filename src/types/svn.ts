@@ -222,9 +222,19 @@ export interface ActivityEvent {
   timestamp: string;
 }
 
+export interface BookmarkGroup {
+  id: string;
+  name: string;
+  scope: "wc" | "repo";
+  collapsed: boolean;
+  color?: string | null;
+}
+
 export interface WorkingCopyBookmark {
   id: string;
   name: string;
+  label?: string | null;
+  groupId?: string | null;
   path: string;
   url?: string | null;
   wcFormat?: number | null;
@@ -235,6 +245,8 @@ export interface WorkingCopyBookmark {
 export interface RepoBookmark {
   id: string;
   name: string;
+  label?: string | null;
+  groupId?: string | null;
   url: string;
 }
 
@@ -250,6 +262,7 @@ export interface AppSettings {
 export interface AppConfig {
   workingCopies: WorkingCopyBookmark[];
   repositories: RepoBookmark[];
+  groups: BookmarkGroup[];
   settings: AppSettings;
   recentCommitMessages: string[];
   shelves: ShelfItem[];

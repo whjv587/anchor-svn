@@ -25,6 +25,7 @@ interface TitlebarProps {
   isMac: boolean;
   activeWcInfo: WcInfo | null;
   activeWcPath: string | null;
+  activeWcLabel?: string | null;
   modifiedCount: number;
   incomingCount: number;
   runningCount: number;
@@ -53,6 +54,7 @@ export function Titlebar({
   isMac,
   activeWcInfo,
   activeWcPath,
+  activeWcLabel,
   modifiedCount,
   incomingCount,
   runningCount,
@@ -76,7 +78,11 @@ export function Titlebar({
   onOpenSettings,
 }: TitlebarProps) {
   const branch = activeWcInfo ? extractBranchLabel(activeWcInfo.relativeUrl, activeWcInfo.url) : "";
-  const wcTitle = activeWcPath ? baseName(activeWcPath) : "";
+  const defaultTitle = activeWcPath ? baseName(activeWcPath) : "";
+  const wcTitle = activeWcLabel?.trim() || defaultTitle;
+  const wcTooltip = activeWcLabel?.trim() && activeWcPath
+    ? `${activeWcLabel.trim()}\n${activeWcPath}`
+    : (activeWcPath ?? "");
   const hasWc = Boolean(activeWcPath);
   const isActive = busy || runningCount > 0;
 
@@ -91,7 +97,7 @@ export function Titlebar({
           </div>
         ) : (
           <>
-            <span className="titlebar-wc-title" title={activeWcPath ?? ""} data-tauri-drag-region>
+            <span className="titlebar-wc-title" title={wcTooltip} data-tauri-drag-region>
               {wcTitle}
             </span>
             {branch && (

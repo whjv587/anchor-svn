@@ -5,20 +5,25 @@ import {
   Archive,
   CheckCircle2,
   Copy,
+  Download,
   ExternalLink,
   FileCode2,
   FileDiff,
+  FolderInput,
   FolderOpen,
+  Folders,
   GitBranch,
   History,
   Info,
   Lock,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   Server,
   ShieldAlert,
   SlidersHorizontal,
+  Tag,
   Terminal,
   Trash2,
   Unlock,
@@ -47,6 +52,7 @@ import type {
   AppConfig,
   AppSettings,
   AuthOptions,
+  BookmarkGroup,
   CheckoutOptions,
   CleanupOptions,
   CommandOutputResult,
@@ -61,7 +67,7 @@ import type {
 } from "./types/svn";
 
 import { Titlebar } from "./components/Titlebar";
-import { Sidebar } from "./components/Sidebar";
+import { Sidebar, groupDotColor } from "./components/Sidebar";
 import { WelcomeView } from "./components/WelcomeView";
 import { StatusView } from "./components/StatusView";
 import { LogView } from "./components/LogView";
@@ -1360,10 +1366,226 @@ export default function App() {
     setContextMenu({ x: e.clientX, y: e.clientY, items });
   };
 
+  const GROUP_COLORS = ["blue", "indigo", "emerald", "amber", "rose", "cyan"] as const;
+
+  const handleSetWcLabel = async (wc: WorkingCopyBookmark) => {
+    const res = await promptDialog({
+      title: dict.sidebar.labelPromptTitle,
+      message: wc.path,
+      fields: [
+        {
+          key: "label",
+          label: fmt(dict.sidebar.labelPromptHint, { defaultName: wc.name }),
+          defaultValue: wc.label ?? "",
+          placeholder: dict.sidebar.labelPlaceholder,
+        },
+      ],
+      confirmLabel: dict.common.save,
+    });
+    if (!res) return;
+    const trimmed = (res.label ?? "").trim();
+    try {
+      const updated = await api.setWorkingCopyLabel(wc.id, trimmed || null);
+      setConfig(updated);
+      notify(trimmed ? dict.toast.labelUpdated : dict.toast.labelReset, "success");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleResetWcLabel = async (wc: WorkingCopyBookmark) => {
+    try {
+      const updated = await api.setWorkingCopyLabel(wc.id, null);
+      setConfig(updated);
+      notify(dict.toast.labelReset, "info");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleSetRepoLabel = async (repo: RepoBookmark) => {
+    const res = await promptDialog({
+      title: dict.sidebar.labelPromptTitle,
+      message: repo.url,
+      fields: [
+        {
+          key: "label",
+          label: fmt(dict.sidebar.labelPromptHint, { defaultName: repo.name }),
+          defaultValue: repo.label ?? "",
+          placeholder: dict.sidebar.labelPlaceholder,
+        },
+      ],
+      confirmLabel: dict.common.save,
+    });
+    if (!res) return;
+    const trimmed = (res.label ?? "").trim();
+    try {
+      const updated = await api.setRepositoryLabel(repo.id, trimmed || null);
+      setConfig(updated);
+      notify(trimmed ? dict.toast.labelUpdated : dict.toast.labelReset, "success");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleResetRepoLabel = async (repo: RepoBookmark) => {
+    try {
+      const updated = await api.setRepositoryLabel(repo.id, null);
+      setConfig(updated);
+      notify(dict.toast.labelReset, "info");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleCreateGroup = async (scope: "wc" | "repo", assignItemId?: string) => {
+    const res = await promptDialog({
+      title: dict.sidebar.newGroup,
+      fields: [
+        {
+          key: "name",
+          label: dict.sidebar.groupNamePrompt,
+          placeholder: dict.sidebar.groupNamePlaceholder,
+          required: true,
+        },
+      ],
+      confirmLabel: dict.common.confirm,
+    });
+    const name = res?.name?.trim();
+    if (!name) return;
+    const existingCount = (config?.groups ?? []).filter((g) => g.scope === scope).length;
+    const color = GROUP_COLORS[existingCount % GROUP_COLORS.length];
+    const group: BookmarkGroup = {
+      id: `grp-${crypto.randomUUID()}`,
+      name,
+      scope,
+      collapsed: false,
+      color,
+    };
+    try {
+      let updated = await api.upsertBookmarkGroup(group);
+      if (assignItemId) {
+        updated =
+          scope === "wc"
+            ? await api.setWorkingCopyGroup(assignItemId, group.id)
+            : await api.setRepositoryGroup(assignItemId, group.id);
+      }
+      setConfig(updated);
+      notify(assignItemId ? dict.toast.movedToGroup : dict.toast.groupCreated, "success");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleRenameGroup = async (group: BookmarkGroup) => {
+    const res = await promptDialog({
+      title: dict.sidebar.renameGroup,
+      fields: [
+        {
+          key: "name",
+          label: dict.sidebar.groupNamePrompt,
+          defaultValue: group.name,
+          placeholder: dict.sidebar.groupNamePlaceholder,
+          required: true,
+        },
+      ],
+      confirmLabel: dict.common.save,
+    });
+    const name = res?.name?.trim();
+    if (!name || name === group.name) return;
+    try {
+      const updated = await api.upsertBookmarkGroup({ ...group, name });
+      setConfig(updated);
+      notify(dict.toast.groupRenamed, "success");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleToggleGroupCollapsed = async (group: BookmarkGroup) => {
+    try {
+      const updated = await api.upsertBookmarkGroup({
+        ...group,
+        collapsed: !group.collapsed,
+      });
+      setConfig(updated);
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleDeleteGroup = async (group: BookmarkGroup) => {
+    const ok = await confirmDialog({
+      title: dict.sidebar.confirmDeleteGroupTitle,
+      message: fmt(dict.sidebar.confirmDeleteGroup, { name: group.name }),
+      confirmLabel: dict.sidebar.deleteGroup,
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const updated = await api.removeBookmarkGroup(group.id);
+      setConfig(updated);
+      notify(dict.toast.groupDeleted, "info");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleMoveWcToGroup = async (wc: WorkingCopyBookmark, groupId: string | null) => {
+    try {
+      const updated = await api.setWorkingCopyGroup(wc.id, groupId);
+      setConfig(updated);
+      notify(dict.toast.movedToGroup, "success");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const handleMoveRepoToGroup = async (repo: RepoBookmark, groupId: string | null) => {
+    try {
+      const updated = await api.setRepositoryGroup(repo.id, groupId);
+      setConfig(updated);
+      notify(dict.toast.movedToGroup, "success");
+    } catch (err) {
+      handleError(err);
+    }
+  };
+
+  const openGroupContextMenu = (e: React.MouseEvent, group: BookmarkGroup) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          id: "rename-group",
+          label: dict.sidebar.renameGroup,
+          icon: <Pencil size={13} />,
+          onClick: () => void handleRenameGroup(group),
+        },
+        {
+          id: "new-group",
+          label: dict.sidebar.newGroup,
+          icon: <Folders size={13} />,
+          onClick: () => void handleCreateGroup(group.scope),
+        },
+        { id: "sep-del", label: "", separator: true },
+        {
+          id: "delete-group",
+          label: dict.sidebar.deleteGroup,
+          icon: <Trash2 size={13} />,
+          danger: true,
+          onClick: () => void handleDeleteGroup(group),
+        },
+      ],
+    });
+  };
+
   const handleRemoveWc = async (wc: WorkingCopyBookmark) => {
     const ok = await confirmDialog({
       title: dict.sidebar.confirmRemoveWcTitle,
-      message: fmt(dict.sidebar.confirmRemoveWc, { name: wc.name }),
+      message: fmt(dict.sidebar.confirmRemoveWc, { name: wc.label?.trim() || wc.name }),
       confirmLabel: dict.sidebar.removeFromList,
       danger: true,
     });
@@ -1409,7 +1631,7 @@ export default function App() {
   const handleRemoveRepo = async (repo: RepoBookmark) => {
     const ok = await confirmDialog({
       title: dict.sidebar.confirmRemoveRepoTitle,
-      message: fmt(dict.sidebar.confirmRemoveRepo, { name: repo.name }),
+      message: fmt(dict.sidebar.confirmRemoveRepo, { name: repo.label?.trim() || repo.name }),
       confirmLabel: dict.sidebar.removeFromList,
       danger: true,
     });
@@ -1443,10 +1665,63 @@ export default function App() {
   const openWcContextMenu = (e: React.MouseEvent, wc: WorkingCopyBookmark) => {
     e.preventDefault();
     e.stopPropagation();
+    const wcGroups = (config?.groups ?? []).filter((g) => g.scope === "wc");
+    const hasCustomLabel = Boolean(wc.label?.trim());
+    const groupItems: ContextMenuItem[] = [
+      { id: "grp-hdr", label: dict.sidebar.moveToGroup, header: true },
+      ...wcGroups.map((g) => ({
+        id: `move-grp-${g.id}`,
+        label: g.name,
+        checked: wc.groupId === g.id,
+        icon: (
+          <span
+            className="sidebar-group-dot"
+            style={{ background: groupDotColor(g.color) }}
+          />
+        ),
+        onClick: () => void handleMoveWcToGroup(wc, g.id),
+      })),
+      ...(wc.groupId
+        ? [
+            {
+              id: "move-ungrouped",
+              label: dict.sidebar.removeFromGroup,
+              icon: <FolderInput size={13} />,
+              onClick: () => void handleMoveWcToGroup(wc, null),
+            },
+          ]
+        : []),
+      {
+        id: "new-grp-move",
+        label: dict.sidebar.newGroupAndMove,
+        icon: <Plus size={13} />,
+        onClick: () => void handleCreateGroup("wc", wc.id),
+      },
+    ];
+
     setContextMenu({
       x: e.clientX,
       y: e.clientY,
       items: [
+        {
+          id: "set-label",
+          label: dict.sidebar.setLabel,
+          icon: <Tag size={13} />,
+          onClick: () => void handleSetWcLabel(wc),
+        },
+        ...(hasCustomLabel
+          ? [
+              {
+                id: "reset-label",
+                label: dict.sidebar.resetLabel,
+                icon: <RotateCcw size={13} />,
+                onClick: () => void handleResetWcLabel(wc),
+              },
+            ]
+          : []),
+        { id: "sep-grp", label: "", separator: true },
+        ...groupItems,
+        { id: "sep-ops", label: "", separator: true },
         {
           id: "reveal",
           label: dict.common.revealInFinder,
@@ -1469,7 +1744,7 @@ export default function App() {
             void refreshWc(wc.path, false, includeAllFiles);
           },
         },
-        { id: "sep", label: "", separator: true },
+        { id: "sep-rem", label: "", separator: true },
         {
           id: "remove",
           label: dict.sidebar.removeFromList,
@@ -1484,6 +1759,40 @@ export default function App() {
   const openRepoContextMenu = (e: React.MouseEvent, repo: RepoBookmark) => {
     e.preventDefault();
     e.stopPropagation();
+    const repoGroups = (config?.groups ?? []).filter((g) => g.scope === "repo");
+    const hasCustomLabel = Boolean(repo.label?.trim());
+    const groupItems: ContextMenuItem[] = [
+      { id: "grp-hdr", label: dict.sidebar.moveToGroup, header: true },
+      ...repoGroups.map((g) => ({
+        id: `move-grp-${g.id}`,
+        label: g.name,
+        checked: repo.groupId === g.id,
+        icon: (
+          <span
+            className="sidebar-group-dot"
+            style={{ background: groupDotColor(g.color) }}
+          />
+        ),
+        onClick: () => void handleMoveRepoToGroup(repo, g.id),
+      })),
+      ...(repo.groupId
+        ? [
+            {
+              id: "move-ungrouped",
+              label: dict.sidebar.removeFromGroup,
+              icon: <FolderInput size={13} />,
+              onClick: () => void handleMoveRepoToGroup(repo, null),
+            },
+          ]
+        : []),
+      {
+        id: "new-grp-move",
+        label: dict.sidebar.newGroupAndMove,
+        icon: <Plus size={13} />,
+        onClick: () => void handleCreateGroup("repo", repo.id),
+      },
+    ];
+
     setContextMenu({
       x: e.clientX,
       y: e.clientY,
@@ -1501,9 +1810,29 @@ export default function App() {
         {
           id: "checkout",
           label: dict.repo.checkout,
+          icon: <Download size={13} />,
           onClick: () => setModal({ type: "checkout", initialUrl: repo.url }),
         },
-        { id: "sep", label: "", separator: true },
+        { id: "sep-lbl", label: "", separator: true },
+        {
+          id: "set-label",
+          label: dict.sidebar.setLabel,
+          icon: <Tag size={13} />,
+          onClick: () => void handleSetRepoLabel(repo),
+        },
+        ...(hasCustomLabel
+          ? [
+              {
+                id: "reset-label",
+                label: dict.sidebar.resetLabel,
+                icon: <RotateCcw size={13} />,
+                onClick: () => void handleResetRepoLabel(repo),
+              },
+            ]
+          : []),
+        { id: "sep-grp", label: "", separator: true },
+        ...groupItems,
+        { id: "sep-rem", label: "", separator: true },
         {
           id: "remove",
           label: dict.sidebar.removeFromList,
@@ -1572,6 +1901,7 @@ export default function App() {
         isMac={platform === "macos"}
         activeWcInfo={activeWcInfo}
         activeWcPath={activeWcPath}
+        activeWcLabel={activeWcBookmark?.label ?? null}
         modifiedCount={modifiedCount}
         incomingCount={incomingCount}
         runningCount={activeTasks.size}
@@ -1603,6 +1933,7 @@ export default function App() {
           width={sidebarWidth}
           workingCopies={config?.workingCopies ?? []}
           repositories={config?.repositories ?? []}
+          groups={config?.groups ?? []}
           activeWcPath={activeWcPath}
           activeRepoUrl={activeRepoUrl}
           wcChangeCounts={wcChangeCounts}
@@ -1619,6 +1950,9 @@ export default function App() {
           }}
           onRemoveWc={(wc) => void handleRemoveWc(wc)}
           onRemoveRepo={(repo) => void handleRemoveRepo(repo)}
+          onCreateGroup={(scope) => void handleCreateGroup(scope)}
+          onToggleGroupCollapsed={(group) => void handleToggleGroupCollapsed(group)}
+          onGroupContextMenu={openGroupContextMenu}
           onCheckout={() => setModal({ type: "checkout" })}
           onOpenExistingWc={() => void handleOpenExistingWc()}
           onCreateLocalRepo={() => void handleCreateLocalRepo()}

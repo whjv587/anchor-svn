@@ -190,7 +190,9 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
             <ViewSkeleton variant="table" label={dict.loading.loadingShelves} rows={5} />
           ) : shelves.length === 0 ? (
             <div className="empty-state">
-              <Archive size={22} />
+              <div className="empty-state-icon">
+                <Archive size={22} />
+              </div>
               <span>{dict.shelves.empty}</span>
             </div>
           ) : (

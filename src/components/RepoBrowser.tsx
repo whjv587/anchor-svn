@@ -207,7 +207,9 @@ export function RepoBrowser({
   if (!initialUrl && !currentUrl) {
     return (
       <div className="empty-state">
-        <Server size={28} />
+        <div className="empty-state-icon">
+          <Server size={24} />
+        </div>
         <span>{dict.repo.noRepo}</span>
       </div>
     );
@@ -277,6 +279,7 @@ export function RepoBrowser({
             className="btn sm"
             onClick={() => onExportUrl(selected ? selected.fullUrl : currentUrl)}
           >
+            <Download size={13} style={{ transform: "rotate(180deg)" }} />
             {dict.repo.export}
           </button>
           {selected && (

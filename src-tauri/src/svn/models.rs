@@ -277,9 +277,25 @@ pub struct ActivityEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BookmarkGroup {
+    pub id: String,
+    pub name: String,
+    pub scope: String, // "wc" | "repo"
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkingCopyBookmark {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub group_id: Option<String>,
     pub path: String,
     pub url: Option<String>,
     pub wc_format: Option<u32>,
@@ -292,6 +308,10 @@ pub struct WorkingCopyBookmark {
 pub struct RepoBookmark {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub group_id: Option<String>,
     pub url: String,
 }
 
@@ -324,6 +344,8 @@ impl Default for AppSettings {
 pub struct AppConfig {
     pub working_copies: Vec<WorkingCopyBookmark>,
     pub repositories: Vec<RepoBookmark>,
+    #[serde(default)]
+    pub groups: Vec<BookmarkGroup>,
     pub settings: AppSettings,
     pub recent_commit_messages: Vec<String>,
     pub shelves: Vec<ShelfItem>,

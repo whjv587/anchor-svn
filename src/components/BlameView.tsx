@@ -122,7 +122,9 @@ export function BlameView({
           <ViewSkeleton variant="blame" label={dict.loading.loadingBlame} rows={12} />
         ) : lines.length === 0 ? (
           <div className="empty-state">
-            <FileCode2 size={24} />
+            <div className="empty-state-icon">
+              <FileCode2 size={22} />
+            </div>
             <span>{dict.blame.noData}</span>
           </div>
         ) : (

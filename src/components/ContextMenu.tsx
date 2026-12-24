@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Check } from "lucide-react";
 
 export interface ContextMenuItem {
   id: string;
@@ -7,6 +8,8 @@ export interface ContextMenuItem {
   danger?: boolean;
   disabled?: boolean;
   separator?: boolean;
+  header?: boolean;
+  checked?: boolean;
   onClick?: () => void;
 }
 
@@ -86,11 +89,15 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
       {normalizedItems.map((item) =>
         item.separator ? (
           <div key={item.id} className="ctx-sep" />
+        ) : item.header ? (
+          <div key={item.id} className="ctx-header">
+            {item.label}
+          </div>
         ) : (
           <button
             key={item.id}
             type="button"
-            className={`ctx-item ${item.danger ? "danger" : ""}`}
+            className={`ctx-item ${item.danger ? "danger" : ""} ${item.checked ? "checked" : ""}`}
             disabled={item.disabled}
             onClick={() => {
               onClose();
@@ -98,7 +105,8 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
             }}
           >
             {item.icon}
-            <span>{item.label}</span>
+            <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>{item.label}</span>
+            {item.checked && <Check size={12} style={{ flexShrink: 0, opacity: 0.85 }} />}
           </button>
         )
       )}

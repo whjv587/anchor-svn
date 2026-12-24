@@ -129,7 +129,9 @@ export function PropertiesView({
             <ViewSkeleton variant="table" label={dict.loading.loadingProps} rows={6} />
           ) : items.length === 0 ? (
             <div className="empty-state">
-              <SlidersHorizontal size={22} />
+              <div className="empty-state-icon">
+                <SlidersHorizontal size={22} />
+              </div>
               <span>{dict.props.noProps}</span>
             </div>
           ) : (

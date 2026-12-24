@@ -4,6 +4,7 @@ import type {
   AppSettings,
   AuthOptions,
   BlameLine,
+  BookmarkGroup,
   CheckoutOptions,
   CleanupOptions,
   CommandOutputResult,
@@ -217,9 +218,20 @@ export const api = {
 
   upsertWorkingCopy: (bookmark: WorkingCopyBookmark) =>
     invoke<AppConfig>("upsert_working_copy", { bookmark }),
+  setWorkingCopyLabel: (id: string, label: string | null) =>
+    invoke<AppConfig>("set_working_copy_label", { id, label }),
+  setWorkingCopyGroup: (id: string, groupId: string | null) =>
+    invoke<AppConfig>("set_working_copy_group", { id, groupId }),
   removeWorkingCopy: (id: string) => invoke<AppConfig>("remove_working_copy", { id }),
   upsertRepository: (repo: RepoBookmark) => invoke<AppConfig>("upsert_repository", { repo }),
+  setRepositoryLabel: (id: string, label: string | null) =>
+    invoke<AppConfig>("set_repository_label", { id, label }),
+  setRepositoryGroup: (id: string, groupId: string | null) =>
+    invoke<AppConfig>("set_repository_group", { id, groupId }),
   removeRepository: (id: string) => invoke<AppConfig>("remove_repository", { id }),
+  upsertBookmarkGroup: (group: BookmarkGroup) =>
+    invoke<AppConfig>("upsert_bookmark_group", { group }),
+  removeBookmarkGroup: (id: string) => invoke<AppConfig>("remove_bookmark_group", { id }),
 
   watchWorkingCopy: (path: string | null) => invoke<void>("watch_working_copy", { path }),
   cancelTask: (taskId: string) => invoke<boolean>("cancel_task", { taskId }),

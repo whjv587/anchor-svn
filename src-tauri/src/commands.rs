@@ -9,7 +9,7 @@ use crate::error::SvnError;
 use crate::state::AppState;
 use crate::svn::discovery::{discover_svn_binary, list_detected_svn_binaries, probe_svn_version};
 use crate::svn::models::{
-    AppConfig, AppSettings, AuthOptions, BlameLine, CheckoutOptions, CleanupOptions,
+    AppConfig, AppSettings, AuthOptions, BlameLine, BookmarkGroup, CheckoutOptions, CleanupOptions,
     CommandOutputResult, DiffResult, ImageDiffData, LogEntry, MergeOptions, PropertyItem,
     RepoBookmark, RepoEntry, ShelfItem, StatusEntry, SvnVersionInfo, WcDiskStats, WcInfo,
     WorkingCopyBookmark,
@@ -81,6 +81,28 @@ pub fn upsert_working_copy(
 }
 
 #[tauri::command]
+pub fn set_working_copy_label(
+    state: State<'_, AppState>,
+    id: String,
+    label: Option<String>,
+) -> Result<AppConfig, SvnError> {
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    cfg.set_working_copy_label(&id, label)?;
+    Ok(cfg.data.clone())
+}
+
+#[tauri::command]
+pub fn set_working_copy_group(
+    state: State<'_, AppState>,
+    id: String,
+    group_id: Option<String>,
+) -> Result<AppConfig, SvnError> {
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    cfg.set_working_copy_group(&id, group_id)?;
+    Ok(cfg.data.clone())
+}
+
+#[tauri::command]
 pub fn remove_working_copy(
     state: State<'_, AppState>,
     id: String,
@@ -101,9 +123,51 @@ pub fn upsert_repository(
 }
 
 #[tauri::command]
+pub fn set_repository_label(
+    state: State<'_, AppState>,
+    id: String,
+    label: Option<String>,
+) -> Result<AppConfig, SvnError> {
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    cfg.set_repository_label(&id, label)?;
+    Ok(cfg.data.clone())
+}
+
+#[tauri::command]
+pub fn set_repository_group(
+    state: State<'_, AppState>,
+    id: String,
+    group_id: Option<String>,
+) -> Result<AppConfig, SvnError> {
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    cfg.set_repository_group(&id, group_id)?;
+    Ok(cfg.data.clone())
+}
+
+#[tauri::command]
 pub fn remove_repository(state: State<'_, AppState>, id: String) -> Result<AppConfig, SvnError> {
     let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     cfg.remove_repository(&id)?;
+    Ok(cfg.data.clone())
+}
+
+#[tauri::command]
+pub fn upsert_bookmark_group(
+    state: State<'_, AppState>,
+    group: BookmarkGroup,
+) -> Result<AppConfig, SvnError> {
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    cfg.upsert_bookmark_group(group)?;
+    Ok(cfg.data.clone())
+}
+
+#[tauri::command]
+pub fn remove_bookmark_group(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AppConfig, SvnError> {
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    cfg.remove_bookmark_group(&id)?;
     Ok(cfg.data.clone())
 }
 
