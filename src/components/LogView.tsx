@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
 import type { DiffResult, LogEntry, LogPath } from "../types/svn";
-import { formatShortDate, statusCssClass } from "../lib/format";
+import { formatShortDate, splitForMiddleEllipsis, statusCssClass } from "../lib/format";
 import { api } from "../lib/tauri";
 import { DiffViewer } from "./DiffViewer";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
@@ -276,12 +276,18 @@ export function LogView({
             </div>
           ) : (
             <table className="data-table">
+              <colgroup>
+                <col style={{ width: 78 }} />
+                <col />
+                <col style={{ width: 116 }} />
+                <col style={{ width: 138 }} />
+              </colgroup>
               <thead>
                 <tr>
-                  <th style={{ width: 78 }}>{dict.log.colRev}</th>
+                  <th className="col-meta">{dict.log.colRev}</th>
                   <th>{dict.log.colMessage}</th>
-                  <th style={{ width: 120 }}>{dict.log.colAuthor}</th>
-                  <th style={{ width: 145 }}>{dict.log.colDate}</th>
+                  <th className="col-meta">{dict.log.colAuthor}</th>
+                  <th className="col-meta">{dict.log.colDate}</th>
                 </tr>
               </thead>
               <tbody>
@@ -294,12 +300,12 @@ export function LogView({
                       className={`row-item ${selected ? "selected" : ""}`}
                       onClick={(e) => handleRowClick(e, entry)}
                     >
-                      <td className="mono" style={{ fontWeight: 650, color: "var(--accent-text)" }}>
+                      <td className="col-meta mono" style={{ fontWeight: 650, color: "var(--accent-text)" }}>
                         r{entry.revision}
                       </td>
                       <td>
-                        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }} title={firstLine}>
+                          <span style={{ flex: "0 1 auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                             {firstLine}
                           </span>
                           {entry.paths.length > 0 && (
@@ -310,8 +316,10 @@ export function LogView({
                           )}
                         </div>
                       </td>
-                      <td style={{ color: "var(--text-secondary)" }}>{entry.author || "—"}</td>
-                      <td className="mono" style={{ fontSize: 11.3, color: "var(--text-tertiary)" }}>
+                      <td className="col-meta" style={{ color: "var(--text-secondary)" }} title={entry.author || ""}>
+                        {entry.author || "—"}
+                      </td>
+                      <td className="col-meta mono" style={{ fontSize: 11.3, color: "var(--text-tertiary)" }}>
                         {formatShortDate(entry.date)}
                       </td>
                     </tr>
@@ -380,24 +388,31 @@ export function LogView({
                     {dict.log.changedPaths} ({focusedEntry.paths.length})
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                    {focusedEntry.paths.map((p: LogPath, idx: number) => (
-                      <button
-                        key={`${p.path}-${idx}`}
-                        className={`tree-row ${focusedDiffTarget === p.path ? "selected" : ""}`}
-                        style={{ borderRadius: 5, borderBottom: "none", textAlign: "left", width: "100%" }}
-                        onClick={() => void loadRevDiff(focusedEntry.revision, p.path, ignoreWs)}
-                      >
-                        <span className={`st-badge ${actionClass(p.action)}`}>{p.action}</span>
-                        <span className="mono" style={{ fontSize: 11.4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {p.path}
-                        </span>
-                        {p.copyfromPath && (
-                          <span style={{ fontSize: 10.5, color: "var(--text-tertiary)", flexShrink: 0 }}>
-                            ({dict.log.copyFrom} {p.copyfromPath}@{p.copyfromRev})
+                    {focusedEntry.paths.map((p: LogPath, idx: number) => {
+                      const [pHead, pTail] = splitForMiddleEllipsis(p.path, "path");
+                      return (
+                        <button
+                          key={`${p.path}-${idx}`}
+                          className={`tree-row ${focusedDiffTarget === p.path ? "selected" : ""}`}
+                          style={{ borderRadius: 5, borderBottom: "none", textAlign: "left", width: "100%" }}
+                          title={p.path}
+                          onClick={() => void loadRevDiff(focusedEntry.revision, p.path, ignoreWs)}
+                        >
+                          <span className={`st-badge ${actionClass(p.action)}`} style={{ flexShrink: 0 }}>{p.action}</span>
+                          <span className="mono" style={{ flex: 1, minWidth: 0, fontSize: 11.4, overflow: "hidden" }}>
+                            <span className="mid-ellipsis">
+                              <span className="mid-ellipsis-head">{pHead}</span>
+                              {pTail && <span className="mid-ellipsis-tail">{pTail}</span>}
+                            </span>
                           </span>
-                        )}
-                      </button>
-                    ))}
+                          {p.copyfromPath && (
+                            <span style={{ fontSize: 10.5, color: "var(--text-tertiary)", flexShrink: 0 }}>
+                              ({dict.log.copyFrom} {p.copyfromPath}@{p.copyfromRev})
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 

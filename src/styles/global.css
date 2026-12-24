@@ -1004,6 +1004,7 @@ button:disabled {
 
 .data-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 12.2px;
 }
@@ -1018,14 +1019,30 @@ button:disabled {
   color: var(--text-tertiary);
   background: var(--bg-surface-alt);
   border-bottom: 1px solid var(--border-subtle);
-  padding: 6px 10px;
+  padding: 6px 8px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .data-table td {
-  padding: 5px 10px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: middle;
+  overflow: hidden;
+}
+
+.data-table th.col-check,
+.data-table td.col-check {
+  padding-left: 10px;
+  padding-right: 4px;
+}
+
+.data-table td.col-meta,
+.data-table th.col-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .data-table tr.row-item {
@@ -1054,20 +1071,57 @@ button:disabled {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .cell-name {
   font-weight: 530;
   color: var(--text-primary);
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .cell-dir {
   color: var(--text-tertiary);
-  font-size: 11.5px;
+  font-size: 11.4px;
+  min-width: 0;
+  flex: 1 1 0%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.cell-truncate {
+  display: block;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.mid-ellipsis {
+  display: inline-flex;
+  align-items: baseline;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  vertical-align: bottom;
+}
+
+.mid-ellipsis-head {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.mid-ellipsis-tail {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Diff Viewer */
@@ -1952,10 +2006,14 @@ button:disabled {
 
 .blame-rev {
   width: 68px;
+  min-width: 68px;
+  max-width: 68px;
   text-align: right;
   color: var(--accent-text);
   cursor: pointer;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .blame-rev:hover {
@@ -1963,16 +2021,19 @@ button:disabled {
 }
 
 .blame-author {
-  width: 110px;
+  width: 112px;
+  min-width: 112px;
+  max-width: 112px;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 110px;
 }
 
 .blame-date {
   width: 96px;
+  min-width: 96px;
+  max-width: 96px;
   color: var(--text-tertiary);
   white-space: nowrap;
   font-size: 11px;
@@ -1980,6 +2041,8 @@ button:disabled {
 
 .blame-ln {
   width: 48px;
+  min-width: 48px;
+  max-width: 48px;
   text-align: right;
   color: var(--text-tertiary);
   user-select: none;

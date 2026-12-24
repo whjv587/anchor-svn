@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Plus, RefreshCw, SlidersHorizontal, Trash2 } from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
 import type { PropertyItem } from "../types/svn";
-import { joinPath } from "../lib/format";
+import { joinPath, splitForMiddleEllipsis } from "../lib/format";
 import { api } from "../lib/tauri";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
@@ -136,18 +136,27 @@ export function PropertiesView({
             </div>
           ) : (
             <table className="data-table">
+              <colgroup>
+                <col style={{ width: 168 }} />
+                <col />
+                <col style={{ width: 150 }} />
+                <col style={{ width: 42 }} />
+              </colgroup>
               <thead>
                 <tr>
-                  <th style={{ width: 180 }}>{dict.props.propName}</th>
+                  <th className="col-meta">{dict.props.propName}</th>
                   <th>{dict.props.propValue}</th>
-                  <th style={{ width: 150 }}>{dict.common.path}</th>
-                  <th style={{ width: 60 }} />
+                  <th className="col-meta">{dict.common.path}</th>
+                  <th className="col-meta" />
                 </tr>
               </thead>
               <tbody>
                 {items.map((it, idx) => {
                   const key = `${it.target}::${it.name}`;
                   const isDeleting = deletingKey === key;
+                  const relTarget =
+                    it.target === wcPath ? "." : it.target.replace(wcPath, "").replace(/^[\\/]/, "");
+                  const [tHead, tTail] = splitForMiddleEllipsis(relTarget, "path");
                   return (
                     <tr
                       key={`${it.target}-${it.name}-${idx}`}
@@ -157,16 +166,19 @@ export function PropertiesView({
                         setPropValue(it.value);
                       }}
                     >
-                      <td className="mono" style={{ fontWeight: 600, color: "var(--accent-text)" }}>
+                      <td className="col-meta mono" style={{ fontWeight: 600, color: "var(--accent-text)" }} title={it.name}>
                         {it.name}
                       </td>
-                      <td className="mono" style={{ whiteSpace: "pre-wrap", fontSize: 11.5 }}>
+                      <td className="mono" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", overflowWrap: "anywhere", fontSize: 11.5 }}>
                         {it.value}
                       </td>
-                      <td className="mono" style={{ fontSize: 11, color: "var(--text-tertiary)" }}>
-                        {it.target === wcPath ? "." : it.target.replace(wcPath, "").replace(/^[\\/]/, "")}
+                      <td className="col-meta mono" style={{ fontSize: 11, color: "var(--text-tertiary)" }} title={relTarget}>
+                        <span className="mid-ellipsis">
+                          <span className="mid-ellipsis-head">{tHead}</span>
+                          {tTail && <span className="mid-ellipsis-tail">{tTail}</span>}
+                        </span>
                       </td>
-                      <td>
+                      <td className="col-meta">
                         <button
                           className="mini-icon-btn"
                           disabled={Boolean(deletingKey)}

@@ -16,7 +16,7 @@ import {
 import type { I18nDict } from "../i18n/zh";
 import type { RepoEntry } from "../types/svn";
 import { fmt } from "../i18n";
-import { formatBytes, formatShortDate } from "../lib/format";
+import { formatBytes, formatShortDate, splitForMiddleEllipsis } from "../lib/format";
 import { api } from "../lib/tauri";
 import { promptDialog } from "../lib/dialog";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
@@ -309,50 +309,72 @@ export function RepoBrowser({
             <div className="empty-state">{dict.repo.noEntries}</div>
           ) : (
             <table className="data-table">
+              <colgroup>
+                <col />
+                <col style={{ width: 84 }} />
+                <col style={{ width: 76 }} />
+                <col style={{ width: 116 }} />
+                <col style={{ width: 138 }} />
+                <col style={{ width: 30 }} />
+              </colgroup>
               <thead>
                 <tr>
                   <th>{dict.common.name}</th>
-                  <th style={{ width: 90 }}>{dict.common.size}</th>
-                  <th style={{ width: 80 }}>{dict.common.revision}</th>
-                  <th style={{ width: 120 }}>{dict.common.author}</th>
-                  <th style={{ width: 145 }}>{dict.common.date}</th>
-                  <th style={{ width: 34 }} />
+                  <th className="col-meta">{dict.common.size}</th>
+                  <th className="col-meta">{dict.common.revision}</th>
+                  <th className="col-meta">{dict.common.author}</th>
+                  <th className="col-meta">{dict.common.date}</th>
+                  <th className="col-meta" />
                 </tr>
               </thead>
               <tbody>
-                {entries.map((e) => (
-                  <tr
-                    key={e.fullUrl}
-                    className={`row-item ${selected?.fullUrl === e.fullUrl ? "selected" : ""}`}
-                    onClick={() => setSelected(e)}
-                    onDoubleClick={() => {
-                      if (e.kind === "dir") void loadDir(e.fullUrl);
-                      else void handleViewFile(e);
-                    }}
-                  >
-                    <td>
-                      <div className="cell-path">
-                        {e.kind === "dir" ? (
-                          <Folder size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
-                        ) : (
-                          <File size={13} style={{ color: "var(--text-tertiary)", flexShrink: 0 }} />
-                        )}
-                        <span className="cell-name">{e.name}</span>
-                      </div>
-                    </td>
-                    <td className="mono" style={{ color: "var(--text-tertiary)", fontSize: 11.5 }}>
-                      {e.kind === "file" && e.size != null ? formatBytes(e.size) : "—"}
-                    </td>
-                    <td className="mono" style={{ color: "var(--accent-text)", fontSize: 11.5 }}>
-                      r{e.commitRev}
-                    </td>
-                    <td style={{ color: "var(--text-secondary)" }}>{e.commitAuthor || "—"}</td>
-                    <td className="mono" style={{ color: "var(--text-tertiary)", fontSize: 11.3 }}>
-                      {formatShortDate(e.commitDate)}
-                    </td>
-                    <td>{e.lockOwner && <Lock size={12} style={{ color: "var(--status-locked)" }} />}</td>
-                  </tr>
-                ))}
+                {entries.map((e) => {
+                  const [nHead, nTail] = splitForMiddleEllipsis(e.name, "filename");
+                  return (
+                    <tr
+                      key={e.fullUrl}
+                      className={`row-item ${selected?.fullUrl === e.fullUrl ? "selected" : ""}`}
+                      onClick={() => setSelected(e)}
+                      onDoubleClick={() => {
+                        if (e.kind === "dir") void loadDir(e.fullUrl);
+                        else void handleViewFile(e);
+                      }}
+                    >
+                      <td>
+                        <div className="cell-path" title={e.name}>
+                          {e.kind === "dir" ? (
+                            <Folder size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
+                          ) : (
+                            <File size={13} style={{ color: "var(--text-tertiary)", flexShrink: 0 }} />
+                          )}
+                          <span className="cell-name" style={{ flex: 1 }}>
+                            {nTail ? (
+                              <span className="mid-ellipsis">
+                                <span className="mid-ellipsis-head">{nHead}</span>
+                                <span className="mid-ellipsis-tail">{nTail}</span>
+                              </span>
+                            ) : (
+                              e.name
+                            )}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="col-meta mono" style={{ color: "var(--text-tertiary)", fontSize: 11.5 }}>
+                        {e.kind === "file" && e.size != null ? formatBytes(e.size) : "—"}
+                      </td>
+                      <td className="col-meta mono" style={{ color: "var(--accent-text)", fontSize: 11.5 }}>
+                        r{e.commitRev}
+                      </td>
+                      <td className="col-meta" style={{ color: "var(--text-secondary)" }} title={e.commitAuthor || ""}>
+                        {e.commitAuthor || "—"}
+                      </td>
+                      <td className="col-meta mono" style={{ color: "var(--text-tertiary)", fontSize: 11.3 }}>
+                        {formatShortDate(e.commitDate)}
+                      </td>
+                      <td className="col-meta">{e.lockOwner && <Lock size={12} style={{ color: "var(--status-locked)" }} />}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}

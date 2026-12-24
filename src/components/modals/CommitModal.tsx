@@ -3,7 +3,7 @@ import { X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import type { StatusEntry } from "../../types/svn";
 import { fmt } from "../../i18n";
-import { isCommitableStatus, isTrackedCommitableStatus, statusCssClass } from "../../lib/format";
+import { isCommitableStatus, isTrackedCommitableStatus, splitForMiddleEllipsis, statusCssClass } from "../../lib/format";
 import { ModalProgressStrip, Spinner } from "../LoadingUI";
 
 interface CommitModalProps {
@@ -156,25 +156,38 @@ export function CommitModal({
                 <div className="empty-state" style={{ padding: 20 }}>{dict.modals.commit.noFiles}</div>
               ) : (
                 <table className="data-table">
+                  <colgroup>
+                    <col style={{ width: 32 }} />
+                    <col style={{ width: 72 }} />
+                    <col />
+                  </colgroup>
                   <tbody>
-                    {commitable.map((e) => (
-                      <tr key={e.relPath} className="row-item" onClick={() => toggle(e.relPath)}>
-                        <td style={{ width: 30 }} onClick={(ev) => ev.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            checked={selected.has(e.relPath)}
-                            disabled={submitting}
-                            onChange={() => toggle(e.relPath)}
-                          />
-                        </td>
-                        <td style={{ width: 64 }}>
-                          <span className={`st-badge ${statusCssClass(e.itemStatus)}`}>
-                            {(dict.status.labels as Record<string, string>)[e.itemStatus] || e.itemStatus}
-                          </span>
-                        </td>
-                        <td className="mono" style={{ fontSize: 12 }}>{e.relPath}</td>
-                      </tr>
-                    ))}
+                    {commitable.map((e) => {
+                      const [pHead, pTail] = splitForMiddleEllipsis(e.relPath, "path");
+                      return (
+                        <tr key={e.relPath} className="row-item" onClick={() => toggle(e.relPath)}>
+                          <td className="col-check" onClick={(ev) => ev.stopPropagation()}>
+                            <input
+                              type="checkbox"
+                              checked={selected.has(e.relPath)}
+                              disabled={submitting}
+                              onChange={() => toggle(e.relPath)}
+                            />
+                          </td>
+                          <td className="col-meta">
+                            <span className={`st-badge ${statusCssClass(e.itemStatus)}`}>
+                              {(dict.status.labels as Record<string, string>)[e.itemStatus] || e.itemStatus}
+                            </span>
+                          </td>
+                          <td className="mono" style={{ fontSize: 12 }} title={e.relPath}>
+                            <span className="mid-ellipsis">
+                              <span className="mid-ellipsis-head">{pHead}</span>
+                              {pTail && <span className="mid-ellipsis-tail">{pTail}</span>}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}

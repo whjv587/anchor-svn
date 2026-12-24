@@ -13,7 +13,7 @@ import {
 import type { I18nDict } from "../i18n/zh";
 import { fmt } from "../i18n";
 import type { DiffResult, ImageDiffData, StatusEntry } from "../types/svn";
-import { isCommitableStatus, parentDir, statusCodeChar, statusCssClass } from "../lib/format";
+import { isCommitableStatus, parentDir, splitForMiddleEllipsis, statusCodeChar, statusCssClass } from "../lib/format";
 import { DiffViewer } from "./DiffViewer";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
@@ -575,9 +575,17 @@ export function StatusView({
               renderTree(treeNodes, 0)
             ) : (
               <table className="data-table">
+                <colgroup>
+                  <col style={{ width: 30 }} />
+                  <col />
+                  <col style={{ width: 78 }} />
+                  <col style={{ width: 62 }} />
+                  {counts.incoming > 0 && <col style={{ width: 68 }} />}
+                  {counts.locked > 0 && <col style={{ width: 28 }} />}
+                </colgroup>
                 <thead>
                   <tr>
-                    <th style={{ width: 28 }}>
+                    <th className="col-check">
                       <input
                         type="checkbox"
                         checked={allVisibleSelected}
@@ -585,10 +593,10 @@ export function StatusView({
                       />
                     </th>
                     <th>{dict.status.colFile}</th>
-                    <th style={{ width: 64 }}>{dict.status.colStatus}</th>
-                    <th style={{ width: 58 }}>{dict.status.colRev}</th>
-                    {counts.incoming > 0 && <th style={{ width: 64 }}>{dict.status.colRemote}</th>}
-                    {counts.locked > 0 && <th style={{ width: 32 }}>{dict.status.colLock}</th>}
+                    <th className="col-meta">{dict.status.colStatus}</th>
+                    <th className="col-meta">{dict.status.colRev}</th>
+                    {counts.incoming > 0 && <th className="col-meta">{dict.status.colRemote}</th>}
+                    {counts.locked > 0 && <th className="col-meta">{dict.status.colLock}</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -596,7 +604,7 @@ export function StatusView({
                     <Fragment key={group.name ?? "_all"}>
                       {group.name && (
                         <tr className="group-row">
-                          <td colSpan={6}>
+                          <td colSpan={4 + (counts.incoming > 0 ? 1 : 0) + (counts.locked > 0 ? 1 : 0)}>
                             {group.name} ({group.items.length})
                           </td>
                         </tr>
@@ -604,6 +612,8 @@ export function StatusView({
                       {group.items.map((e) => {
                         const isFocused = focusedPath === e.relPath;
                         const dir = parentDir(e.relPath);
+                        const [nameHead, nameTail] = splitForMiddleEllipsis(e.name, "filename");
+                        const [dirHead, dirTail] = dir ? splitForMiddleEllipsis(dir, "path") : ["", ""];
                         const hasPropMod = e.propsStatus !== "none" && e.propsStatus !== "normal";
                         return (
                           <tr
@@ -613,7 +623,7 @@ export function StatusView({
                             onContextMenu={(ev) => onRowContextMenu(ev, e)}
                             onDoubleClick={() => !e.isDir && onDoubleClickFile(e)}
                           >
-                            <td onClick={(ev) => ev.stopPropagation()}>
+                            <td className="col-check" onClick={(ev) => ev.stopPropagation()}>
                               <input
                                 type="checkbox"
                                 checked={selectedPaths.has(e.relPath)}
@@ -627,14 +637,30 @@ export function StatusView({
                                 ) : (
                                   <File size={13} style={{ color: "var(--text-tertiary)", flexShrink: 0 }} />
                                 )}
-                                <span className="cell-name">{e.name}</span>
-                                {dir && <span className="cell-dir">{dir}</span>}
+                                <span className="cell-name">
+                                  {nameTail ? (
+                                    <span className="mid-ellipsis">
+                                      <span className="mid-ellipsis-head">{nameHead}</span>
+                                      <span className="mid-ellipsis-tail">{nameTail}</span>
+                                    </span>
+                                  ) : (
+                                    e.name
+                                  )}
+                                </span>
+                                {dir && (
+                                  <span className="cell-dir">
+                                    <span className="mid-ellipsis">
+                                      <span className="mid-ellipsis-head">{dirHead}</span>
+                                      {dirTail && <span className="mid-ellipsis-tail">{dirTail}</span>}
+                                    </span>
+                                  </span>
+                                )}
                                 {e.switched && <span className="fmt-tag">SW</span>}
                                 {e.copied && <span className="fmt-tag">+</span>}
                               </div>
                             </td>
-                            <td>
-                              <div style={{ display: "inline-flex", gap: 3, alignItems: "center" }}>
+                            <td className="col-meta">
+                              <div style={{ display: "inline-flex", gap: 3, alignItems: "center", maxWidth: "100%" }}>
                                 <span className={`st-badge ${statusCssClass(e.treeConflicted ? "conflicted" : e.itemStatus)}`}>
                                   {statusLabel(e.treeConflicted ? "conflicted" : e.itemStatus)}
                                 </span>
@@ -645,11 +671,11 @@ export function StatusView({
                                 )}
                               </div>
                             </td>
-                            <td className="mono" style={{ color: "var(--text-tertiary)", fontSize: 11.5 }}>
+                            <td className="col-meta mono" style={{ color: "var(--text-tertiary)", fontSize: 11.5 }} title={e.revision != null ? `r${e.revision}` : ""}>
                               {e.revision != null ? `r${e.revision}` : "—"}
                             </td>
                             {counts.incoming > 0 && (
-                              <td>
+                              <td className="col-meta">
                                 {e.repoItemStatus && e.repoItemStatus !== "none" ? (
                                   <span className="st-badge st-incoming">
                                     {statusCodeChar(e.repoItemStatus)} {e.repoRev ? `r${e.repoRev}` : ""}
@@ -660,7 +686,7 @@ export function StatusView({
                               </td>
                             )}
                             {counts.locked > 0 && (
-                              <td title={e.lockOwner ? `${e.lockOwner}: ${e.lockComment || ""}` : e.repoLockOwner || ""}>
+                              <td className="col-meta" title={e.lockOwner ? `${e.lockOwner}: ${e.lockComment || ""}` : e.repoLockOwner || ""}>
                                 {(e.lockOwner || e.repoLockOwner) && (
                                   <Lock size={12} style={{ color: "var(--status-locked)" }} />
                                 )}

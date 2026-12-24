@@ -55,6 +55,43 @@ export function parentDir(relPath: string): string {
   return idx === -1 ? "" : clean.slice(0, idx);
 }
 
+/**
+ * Split a path or long filename into `[head, tail]` so CSS flexbox can apply
+ * macOS-style middle ellipsis (`head…tail`) that preserves the trailing segment
+ * or file extension when space is constrained.
+ */
+export function splitForMiddleEllipsis(
+  text: string,
+  mode: "path" | "filename" = "path"
+): [string, string] {
+  if (!text) return ["", ""];
+  if (mode === "path") {
+    const normalized = text.replace(/\\/g, "/");
+    const lastSlash = normalized.lastIndexOf("/");
+    if (lastSlash > 0 && lastSlash < normalized.length - 1) {
+      const tail = normalized.slice(lastSlash);
+      if (tail.length <= 32) {
+        return [normalized.slice(0, lastSlash), tail];
+      }
+      const keep = 18;
+      return [normalized.slice(0, normalized.length - keep), normalized.slice(-keep)];
+    }
+    if (normalized.length > 26) {
+      const keep = 10;
+      return [normalized.slice(0, normalized.length - keep), normalized.slice(-keep)];
+    }
+    return [normalized, ""];
+  }
+
+  // filename mode: keep extension + a few trailing chars intact when filename is long
+  if (text.length <= 22) return [text, ""];
+  const dotIdx = text.lastIndexOf(".");
+  const extLen = dotIdx > 0 && dotIdx < text.length - 1 ? text.length - dotIdx : 0;
+  const keep = extLen > 0 && extLen <= 10 ? Math.min(text.length - 6, extLen + 4) : 8;
+  if (keep <= 0 || keep >= text.length - 4) return [text, ""];
+  return [text.slice(0, text.length - keep), text.slice(-keep)];
+}
+
 export function makeBranchUrl(sourceUrl: string, kind: "branches" | "tags", name: string): string {
   const clean = sourceUrl.replace(/\/+$/, "");
   const safeName = name.trim().replace(/^\/+/, "") || "new-branch";
