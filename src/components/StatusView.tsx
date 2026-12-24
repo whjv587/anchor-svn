@@ -46,6 +46,7 @@ interface StatusViewProps {
   onRowContextMenu: (e: React.MouseEvent, entry: StatusEntry) => void;
   onQuickCommit: (message: string, paths: string[]) => Promise<void>;
   onDoubleClickFile: (entry: StatusEntry) => void;
+  onCompareWithRevision?: (entry: StatusEntry) => void;
 }
 
 interface TreeNodeSummary {
@@ -202,6 +203,7 @@ export function StatusView({
   onRowContextMenu,
   onQuickCommit,
   onDoubleClickFile,
+  onCompareWithRevision,
 }: StatusViewProps) {
   const [viewMode, setViewMode] = useState<"changes" | "tree">("changes");
   const [filter, setFilter] = useState<StatusFilter>("all");
@@ -210,6 +212,11 @@ export function StatusView({
   const [committing, setCommitting] = useState(false);
   const [splitPct, setSplitPct] = useState(44);
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
+
+  const focusedEntry = useMemo(
+    () => (focusedPath ? entries.find((e) => e.relPath === focusedPath) ?? null : null),
+    [entries, focusedPath]
+  );
 
   const counts = useMemo(() => {
     const c = { all: 0, modified: 0, added: 0, deleted: 0, conflicted: 0, unversioned: 0, locked: 0, incoming: 0 };
@@ -747,6 +754,11 @@ export function StatusView({
             onToggleIgnoreWhitespace={onToggleIgnoreWhitespace}
             pristineOnDemand={pristineOnDemand}
             emptyLabel={focusedPath ? dict.diff.noDiff : dict.status.selectFileDiff}
+            onCompareWithRevision={
+              focusedEntry && !focusedEntry.isDir && onCompareWithRevision
+                ? () => onCompareWithRevision(focusedEntry)
+                : undefined
+            }
           />
         </div>
       </div>

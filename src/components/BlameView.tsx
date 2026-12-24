@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FileCode2, Search } from "lucide-react";
+import { FileCode2, GitCompare, Search } from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
 import type { BlameLine } from "../types/svn";
 import { formatCompactDate, joinPath } from "../lib/format";
@@ -11,6 +11,7 @@ interface BlameViewProps {
   wcPath: string | null;
   initialTarget: string;
   onJumpToRev: (rev: number) => void;
+  onCompareWithRevision?: (relPath: string, rev?: string | null) => void;
   onError: (err: unknown) => void;
 }
 
@@ -19,6 +20,7 @@ export function BlameView({
   wcPath,
   initialTarget,
   onJumpToRev,
+  onCompareWithRevision,
   onError,
 }: BlameViewProps) {
   const [target, setTarget] = useState(initialTarget);
@@ -26,6 +28,21 @@ export function BlameView({
   const [loading, setLoading] = useState(false);
   const [useMergeHistory, setUseMergeHistory] = useState(false);
   const reqIdRef = useRef(0);
+
+  const resolveWcRelPath = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!wcPath || !trimmed || trimmed.includes("://")) return null;
+    const normWc = wcPath.replace(/[\\/]+$/, "");
+    if (trimmed.startsWith(`${normWc}/`) || trimmed.startsWith(`${normWc}\\`)) {
+      return trimmed.slice(normWc.length + 1);
+    }
+    if (trimmed.startsWith("/") || /^[A-Za-z]:[\\/]/.test(trimmed)) {
+      return null;
+    }
+    return trimmed;
+  };
+
+  const wcRelPath = useMemo(() => resolveWcRelPath(target), [target, wcPath]);
 
   const load = async (pathOrUrl: string, merge = useMergeHistory) => {
     const trimmed = pathOrUrl.trim();
@@ -113,6 +130,16 @@ export function BlameView({
             {loading && <Spinner size={12} />}
             <span>{loading ? dict.loading.loadingBlame : dict.blame.loadBtn}</span>
           </button>
+          {wcRelPath && onCompareWithRevision && (
+            <button
+              className="btn sm"
+              onClick={() => onCompareWithRevision(wcRelPath, null)}
+              title={dict.blame.compareBtn}
+            >
+              <GitCompare size={12} />
+              <span>{dict.blame.compareBtn}</span>
+            </button>
+          )}
         </div>
         {loading && <IndeterminateBar subtle className="overlay-bar" />}
       </div>
@@ -145,7 +172,19 @@ export function BlameView({
                     className="blame-rev"
                     style={{ background: revBg(line.revision) }}
                     onClick={() => line.revision != null && onJumpToRev(line.revision)}
-                    title={line.revision != null ? `r${line.revision}` : ""}
+                    onContextMenu={(e) => {
+                      if (line.revision != null && wcRelPath && onCompareWithRevision) {
+                        e.preventDefault();
+                        onCompareWithRevision(wcRelPath, String(line.revision));
+                      }
+                    }}
+                    title={
+                      line.revision != null
+                        ? wcRelPath && onCompareWithRevision
+                          ? `r${line.revision} — ${dict.blame.compareRevHint}`
+                          : `r${line.revision}`
+                        : ""
+                    }
                   >
                     {line.revision != null ? `r${line.revision}` : "—"}
                   </td>

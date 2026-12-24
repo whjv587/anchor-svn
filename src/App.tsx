@@ -13,6 +13,7 @@ import {
   FolderOpen,
   Folders,
   GitBranch,
+  GitCompare,
   History,
   Info,
   Lock,
@@ -58,6 +59,7 @@ import type {
   CommandOutputResult,
   DiffResult,
   ImageDiffData,
+  LogPath,
   MergeOptions,
   RepoBookmark,
   StatusEntry,
@@ -92,6 +94,7 @@ import { AuthModal } from "./components/modals/AuthModal";
 import { DialogModal } from "./components/modals/DialogModal";
 import { PatchExportModal } from "./components/modals/PatchExportModal";
 import { SettingsModal } from "./components/modals/SettingsModal";
+import { CompareRevisionModal } from "./components/modals/CompareRevisionModal";
 
 interface Toast {
   id: string;
@@ -113,6 +116,13 @@ type ModalState =
   | { type: "create-patch" }
   | { type: "apply-patch" }
   | { type: "export"; source?: string; revision?: string }
+  | {
+      type: "compareRevision";
+      wcPath: string;
+      relPath: string;
+      repoTargetUrl?: string | null;
+      initialRevision?: string | null;
+    }
   | { type: "settings" };
 
 interface PendingAuthModal {
@@ -845,6 +855,130 @@ export default function App() {
     }
   };
 
+  const openCompareRevision = (
+    relPath: string,
+    opts?: {
+      initialRevision?: string | null;
+      repoTargetUrl?: string | null;
+      itemStatus?: string | null;
+    }
+  ) => {
+    if (!activeWcPath) return;
+    if (opts?.itemStatus === "unversioned" || opts?.itemStatus === "ignored") {
+      notify(dict.compare.unversionedWarn, "warn");
+      return;
+    }
+    setModal({
+      type: "compareRevision",
+      wcPath: activeWcPath,
+      relPath,
+      repoTargetUrl: opts?.repoTargetUrl ?? null,
+      initialRevision: opts?.initialRevision ?? null,
+    });
+  };
+
+  const mapRepoPathToWcRelPath = (
+    repoPath: string
+  ): { relPath: string; repoTargetUrl: string } | null => {
+    if (!activeWcInfo?.repoRoot || !activeWcInfo?.url) return null;
+    const root = activeWcInfo.repoRoot.replace(/\/+$/, "");
+    const wcUrl = activeWcInfo.url.replace(/\/+$/, "");
+    const normalizedRepoPath = repoPath.startsWith("/") ? repoPath : `/${repoPath}`;
+    const repoTargetUrl = `${root}${normalizedRepoPath}`;
+
+    let wcPrefix = "";
+    if (wcUrl.startsWith(root)) {
+      wcPrefix = wcUrl.slice(root.length).replace(/\/+$/, "");
+    }
+    let decodedPrefix = wcPrefix;
+    try {
+      decodedPrefix = decodeURIComponent(wcPrefix);
+    } catch {
+      decodedPrefix = wcPrefix;
+    }
+
+    if (!decodedPrefix) {
+      return {
+        relPath: normalizedRepoPath.replace(/^\/+/, ""),
+        repoTargetUrl,
+      };
+    }
+    if (normalizedRepoPath.startsWith(`${decodedPrefix}/`)) {
+      return {
+        relPath: normalizedRepoPath.slice(decodedPrefix.length + 1),
+        repoTargetUrl,
+      };
+    }
+    return null;
+  };
+
+  const openLogPathContextMenu = (
+    e: React.MouseEvent,
+    logPath: LogPath,
+    rev: number,
+    onViewCommitDiff: () => void
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    const isFile = logPath.kind !== "dir";
+    const items: ContextMenuItem[] = [
+      ...(activeWcPath && activeWcInfo && isFile
+        ? [
+            {
+              id: "log-compare-wc",
+              label: `${dict.log.compareWithWc} (r${rev})`,
+              icon: <GitCompare size={13} />,
+              onClick: () => {
+                const mapped = mapRepoPathToWcRelPath(logPath.path);
+                if (!mapped) {
+                  notify(dict.compare.outsideWcWarn, "warn");
+                  return;
+                }
+                openCompareRevision(mapped.relPath, {
+                  initialRevision: String(rev),
+                  repoTargetUrl: mapped.repoTargetUrl,
+                });
+              },
+            },
+            {
+              id: "log-compare-rev",
+              label: dict.log.compareWithRev,
+              icon: <History size={13} />,
+              onClick: () => {
+                const mapped = mapRepoPathToWcRelPath(logPath.path);
+                if (!mapped) {
+                  notify(dict.compare.outsideWcWarn, "warn");
+                  return;
+                }
+                openCompareRevision(mapped.relPath, {
+                  initialRevision: null,
+                  repoTargetUrl: mapped.repoTargetUrl,
+                });
+              },
+            },
+            { id: "s-log-cmp", label: "", separator: true },
+          ]
+        : []),
+      {
+        id: "log-view-diff",
+        label: dict.log.viewCommitDiff,
+        icon: <FileDiff size={13} />,
+        onClick: onViewCommitDiff,
+      },
+      {
+        id: "log-copy-path",
+        label: dict.status.ctxCopyRelPath,
+        icon: <Copy size={13} />,
+        onClick: () => {
+          void copyText(logPath.path);
+        },
+      },
+    ];
+
+    setContextMenu({ x: e.clientX, y: e.clientY, items });
+  };
+
   const openStatusContextMenu = (e: React.MouseEvent, entry: StatusEntry) => {
     e.preventDefault();
     e.stopPropagation();
@@ -962,6 +1096,18 @@ export default function App() {
               onClick: () => {
                 setFocusedEntry(entry);
                 void loadDiffForEntry(wcPath, entry);
+              },
+            },
+          ]
+        : []),
+      ...(!entry.isDir
+        ? [
+            {
+              id: "compare-rev",
+              label: dict.status.ctxCompareRev,
+              icon: <GitCompare size={13} />,
+              onClick: () => {
+                openCompareRevision(entry.relPath, { itemStatus: entry.itemStatus });
               },
             },
           ]
@@ -2087,6 +2233,9 @@ export default function App() {
                   onDoubleClickFile={(entry) => {
                     void api.openInExternalEditor(entry.path);
                   }}
+                  onCompareWithRevision={(entry) => {
+                    openCompareRevision(entry.relPath, { itemStatus: entry.itemStatus });
+                  }}
                 />
               )}
 
@@ -2096,6 +2245,19 @@ export default function App() {
                   target={logTarget || activeWcPath}
                   repoRoot={activeWcInfo?.repoRoot}
                   highlightRev={logHighlightRev}
+                  canCompareWithWc={Boolean(activeWcPath && activeWcInfo)}
+                  onComparePathWithWc={(logPath, rev) => {
+                    const mapped = mapRepoPathToWcRelPath(logPath.path);
+                    if (!mapped) {
+                      notify(dict.compare.outsideWcWarn, "warn");
+                      return;
+                    }
+                    openCompareRevision(mapped.relPath, {
+                      initialRevision: String(rev),
+                      repoTargetUrl: mapped.repoTargetUrl,
+                    });
+                  }}
+                  onPathContextMenu={openLogPathContextMenu}
                   onUpdateToRev={(rev) => void handleUpdate(String(rev))}
                   onReverseMerge={(rev) => setModal({ type: "merge", initialRevRange: `-${rev}` })}
                   onBranchFromRev={(rev) =>
@@ -2120,6 +2282,9 @@ export default function App() {
                     setLogHighlightRev(rev);
                     setActiveTab("log");
                   }}
+                  onCompareWithRevision={(relPath, rev) => {
+                    openCompareRevision(relPath, { initialRevision: rev ?? null });
+                  }}
                   onError={handleError}
                 />
               )}
@@ -2128,6 +2293,13 @@ export default function App() {
                 <RepoBrowser
                   dict={dict}
                   initialUrl={repoBrowserInitialUrl}
+                  activeWcUrl={activeWcPath ? activeWcInfo?.url ?? null : null}
+                  onCompareWithWc={(relPath, fullUrl, rev) => {
+                    openCompareRevision(relPath, {
+                      initialRevision: rev,
+                      repoTargetUrl: fullUrl,
+                    });
+                  }}
                   onCheckoutUrl={(url) => setModal({ type: "checkout", initialUrl: url })}
                   onExportUrl={(url) => setModal({ type: "export", source: url })}
                   onBranchUrl={(url) => setModal({ type: "branchTag", sourceUrl: url })}
@@ -2402,6 +2574,18 @@ export default function App() {
               throw err;
             }
           }}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === "compareRevision" && (
+        <CompareRevisionModal
+          dict={dict}
+          wcPath={modal.wcPath}
+          relPath={modal.relPath}
+          repoTargetUrl={modal.repoTargetUrl}
+          initialRevision={modal.initialRevision}
+          onError={handleError}
           onClose={() => setModal(null)}
         />
       )}

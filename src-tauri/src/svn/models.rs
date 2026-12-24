@@ -204,6 +204,22 @@ pub struct ImageDiffData {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CompareRevisionResult {
+    pub path: String,
+    pub revision: String,
+    pub left_label: String,
+    pub right_label: String,
+    /// "ok" | "identical" | "binary_diff" | "binary_identical" | "missing_in_revision" | "missing_in_wc" | "unversioned"
+    pub status: String,
+    pub diff: DiffResult,
+    pub image_diff: Option<ImageDiffData>,
+    pub old_bytes: Option<usize>,
+    pub new_bytes: Option<usize>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ShelfItem {
     pub id: String,
     pub name: String,

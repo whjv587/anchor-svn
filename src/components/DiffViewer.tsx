@@ -1,9 +1,37 @@
 import { useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Columns2, Info, Rows3 } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  CheckCircle2,
+  Columns2,
+  FileWarning,
+  GitCompare,
+  Info,
+  Rows3,
+} from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
-import type { DiffHunk, DiffLine, DiffResult, ImageDiffData } from "../types/svn";
+import { fmt } from "../i18n";
+import type {
+  CompareRevisionStatus,
+  DiffHunk,
+  DiffLine,
+  DiffResult,
+  ImageDiffData,
+} from "../types/svn";
 import { formatBytes } from "../lib/format";
 import { IndeterminateBar, ViewSkeleton } from "./LoadingUI";
+
+export interface DiffCompareContext {
+  leftLabel: string;
+  rightLabel: string;
+  revision: string;
+  status: CompareRevisionStatus;
+  oldBytes?: number | null;
+  newBytes?: number | null;
+  note?: string | null;
+}
 
 interface DiffViewerProps {
   dict: I18nDict;
@@ -14,6 +42,8 @@ interface DiffViewerProps {
   onToggleIgnoreWhitespace?: () => void;
   pristineOnDemand?: boolean;
   emptyLabel?: string;
+  compareContext?: DiffCompareContext | null;
+  onCompareWithRevision?: () => void;
 }
 
 interface SidePair {
@@ -83,10 +113,19 @@ export function DiffViewer({
   onToggleIgnoreWhitespace,
   pristineOnDemand,
   emptyLabel,
+  compareContext,
+  onCompareWithRevision,
 }: DiffViewerProps) {
   const [viewMode, setViewMode] = useState<"side" | "unified">("side");
   const scrollRef = useRef<HTMLDivElement>(null);
   const hunkIdxRef = useRef(0);
+
+  const leftSideDisplay = compareContext ? compareContext.leftLabel : dict.diff.oldSide;
+  const rightSideDisplay = compareContext
+    ? compareContext.rightLabel === "WORKING"
+      ? dict.diff.workingCopyLabel
+      : compareContext.rightLabel
+    : dict.diff.newSide;
 
   const totals = useMemo(() => {
     if (!diff) return { add: 0, del: 0, hunks: 0 };
@@ -107,6 +146,100 @@ export function DiffViewer({
     hunkIdxRef.current = (hunkIdxRef.current + delta + nodes.length) % nodes.length;
     nodes[hunkIdxRef.current].scrollIntoView({ behavior: "smooth", block: "center" });
   };
+
+  const renderCompareStatusCard = () => {
+    if (!compareContext) return null;
+    const { status, revision, oldBytes, newBytes, note } = compareContext;
+    if (status === "ok") return null;
+    if ((status === "binary_diff" || status === "binary_identical") && imageDiff) {
+      return null;
+    }
+
+    if (status === "identical") {
+      return (
+        <div className="compare-status-card ok">
+          <div className="compare-status-icon">
+            <CheckCircle2 size={22} />
+          </div>
+          <strong>{dict.compare.identicalTitle}</strong>
+          <p>{fmt(dict.compare.identicalDesc, { rev: revision })}</p>
+        </div>
+      );
+    }
+
+    if (status === "missing_in_revision") {
+      return (
+        <div className="compare-status-card warn">
+          <div className="compare-status-icon">
+            <AlertTriangle size={22} />
+          </div>
+          <strong>{fmt(dict.compare.missingInRevTitle, { rev: revision })}</strong>
+          <p>{fmt(dict.compare.missingInRevDesc, { rev: revision })}</p>
+          {note && <code className="compare-status-note mono">{note}</code>}
+        </div>
+      );
+    }
+
+    if (status === "missing_in_wc") {
+      return (
+        <div className="compare-status-card warn">
+          <div className="compare-status-icon">
+            <FileWarning size={22} />
+          </div>
+          <strong>{dict.compare.missingInWcTitle}</strong>
+          <p>{dict.compare.missingInWcDesc}</p>
+        </div>
+      );
+    }
+
+    if (status === "unversioned") {
+      return (
+        <div className="compare-status-card warn">
+          <div className="compare-status-icon">
+            <Info size={22} />
+          </div>
+          <strong>{dict.compare.unversionedTitle}</strong>
+          <p>{dict.compare.unversionedDesc}</p>
+          {note && <code className="compare-status-note mono">{note}</code>}
+        </div>
+      );
+    }
+
+    if (status === "binary_identical") {
+      return (
+        <div className="compare-status-card ok">
+          <div className="compare-status-icon">
+            <CheckCircle2 size={22} />
+          </div>
+          <strong>{dict.compare.binaryIdenticalTitle}</strong>
+          <p>
+            {fmt(dict.compare.binaryIdenticalDesc, {
+              rev: revision,
+              size: newBytes != null ? formatBytes(newBytes) : "—",
+            })}
+          </p>
+        </div>
+      );
+    }
+
+    return (
+      <div className="compare-status-card info">
+        <div className="compare-status-icon">
+          <FileWarning size={22} />
+        </div>
+        <strong>{dict.compare.binaryDiffTitle}</strong>
+        <p>
+          {fmt(dict.compare.binaryDiffDesc, {
+            rev: revision,
+            oldSize: oldBytes != null ? formatBytes(oldBytes) : "—",
+            newSize: newBytes != null ? formatBytes(newBytes) : "—",
+          })}
+        </p>
+      </div>
+    );
+  };
+
+  const compareStatusCard = !loading ? renderCompareStatusCard() : null;
 
   return (
     <div className="diff-container">
@@ -137,6 +270,13 @@ export function DiffViewer({
               {dict.diff.ignoreWs}
             </button>
           )}
+
+          {onCompareWithRevision && (
+            <button className="btn sm" onClick={onCompareWithRevision}>
+              <GitCompare size={12} />
+              <span>{dict.diff.compareWithRev}</span>
+            </button>
+          )}
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -160,6 +300,26 @@ export function DiffViewer({
         {loading && <IndeterminateBar subtle className="overlay-bar" />}
       </div>
 
+      {compareContext && (
+        <div className="diff-compare-banner">
+          <div className="diff-compare-side left">
+            <span className="diff-compare-tag">{dict.diff.leftPrefix}</span>
+            <strong className="mono">{leftSideDisplay}</strong>
+            {compareContext.oldBytes != null && (
+              <span className="diff-compare-size mono">{formatBytes(compareContext.oldBytes)}</span>
+            )}
+          </div>
+          <ArrowLeftRight size={13} className="diff-compare-arrow" />
+          <div className="diff-compare-side right">
+            <span className="diff-compare-tag">{dict.diff.rightPrefix}</span>
+            <strong>{rightSideDisplay}</strong>
+            {compareContext.newBytes != null && (
+              <span className="diff-compare-size mono">{formatBytes(compareContext.newBytes)}</span>
+            )}
+          </div>
+        </div>
+      )}
+
       {pristineOnDemand && (
         <div className="diff-banner">
           <Info size={13} />
@@ -176,41 +336,85 @@ export function DiffViewer({
       <div className="diff-scroll" ref={scrollRef}>
         {loading ? (
           <ViewSkeleton variant="diff" label={dict.loading.computingDiff} rows={10} />
-        ) : imageDiff ? (
-          <div className="image-diff-grid">
-            <div className="image-diff-card">
-              <header>
-                <strong>{dict.diff.oldImage}</strong>
-                <span className="mono" style={{ color: "var(--text-tertiary)" }}>
-                  {imageDiff.oldBytes != null ? formatBytes(imageDiff.oldBytes) : "—"}
-                </span>
-              </header>
-              <div className="image-diff-stage">
-                {imageDiff.tooLarge ? (
-                  <span>{dict.diff.imageTooLarge}</span>
-                ) : imageDiff.oldDataUri ? (
-                  <img src={imageDiff.oldDataUri} alt={dict.diff.oldImage} />
-                ) : (
-                  <span style={{ color: "var(--text-tertiary)" }}>{dict.common.none}</span>
-                )}
+        ) : compareStatusCard ? (
+          <div>
+            {compareStatusCard}
+            {imageDiff && (
+              <div className="image-diff-grid">
+                <div className="image-diff-card">
+                  <header>
+                    <strong>{compareContext ? leftSideDisplay : dict.diff.oldImage}</strong>
+                    <span className="mono" style={{ color: "var(--text-tertiary)" }}>
+                      {imageDiff.oldBytes != null ? formatBytes(imageDiff.oldBytes) : "—"}
+                    </span>
+                  </header>
+                  <div className="image-diff-stage">
+                    {imageDiff.tooLarge ? (
+                      <span>{dict.diff.imageTooLarge}</span>
+                    ) : imageDiff.oldDataUri ? (
+                      <img src={imageDiff.oldDataUri} alt={leftSideDisplay} />
+                    ) : (
+                      <span style={{ color: "var(--text-tertiary)" }}>{dict.common.none}</span>
+                    )}
+                  </div>
+                </div>
+                <div className="image-diff-card">
+                  <header>
+                    <strong>{compareContext ? rightSideDisplay : dict.diff.newImage}</strong>
+                    <span className="mono" style={{ color: "var(--text-tertiary)" }}>
+                      {imageDiff.newBytes != null ? formatBytes(imageDiff.newBytes) : "—"}
+                    </span>
+                  </header>
+                  <div className="image-diff-stage">
+                    <span style={{ color: "var(--text-tertiary)" }}>{dict.common.none}</span>
+                  </div>
+                </div>
               </div>
-            </div>
+            )}
+          </div>
+        ) : imageDiff ? (
+          <div>
+            {compareContext?.status === "binary_identical" && (
+              <div className="diff-banner" style={{ background: "var(--status-added-bg)", color: "var(--status-added)" }}>
+                <CheckCircle2 size={13} />
+                <span>{dict.compare.binaryIdenticalTitle}</span>
+              </div>
+            )}
+            <div className="image-diff-grid">
+              <div className="image-diff-card">
+                <header>
+                  <strong>{compareContext ? `${dict.diff.leftPrefix}: ${leftSideDisplay}` : dict.diff.oldImage}</strong>
+                  <span className="mono" style={{ color: "var(--text-tertiary)" }}>
+                    {imageDiff.oldBytes != null ? formatBytes(imageDiff.oldBytes) : "—"}
+                  </span>
+                </header>
+                <div className="image-diff-stage">
+                  {imageDiff.tooLarge ? (
+                    <span>{dict.diff.imageTooLarge}</span>
+                  ) : imageDiff.oldDataUri ? (
+                    <img src={imageDiff.oldDataUri} alt={leftSideDisplay} />
+                  ) : (
+                    <span style={{ color: "var(--text-tertiary)" }}>{dict.common.none}</span>
+                  )}
+                </div>
+              </div>
 
-            <div className="image-diff-card">
-              <header>
-                <strong>{dict.diff.newImage}</strong>
-                <span className="mono" style={{ color: "var(--text-tertiary)" }}>
-                  {imageDiff.newBytes != null ? formatBytes(imageDiff.newBytes) : "—"}
-                </span>
-              </header>
-              <div className="image-diff-stage">
-                {imageDiff.tooLarge ? (
-                  <span>{dict.diff.imageTooLarge}</span>
-                ) : imageDiff.newDataUri ? (
-                  <img src={imageDiff.newDataUri} alt={dict.diff.newImage} />
-                ) : (
-                  <span style={{ color: "var(--text-tertiary)" }}>{dict.common.none}</span>
-                )}
+              <div className="image-diff-card">
+                <header>
+                  <strong>{compareContext ? `${dict.diff.rightPrefix}: ${rightSideDisplay}` : dict.diff.newImage}</strong>
+                  <span className="mono" style={{ color: "var(--text-tertiary)" }}>
+                    {imageDiff.newBytes != null ? formatBytes(imageDiff.newBytes) : "—"}
+                  </span>
+                </header>
+                <div className="image-diff-stage">
+                  {imageDiff.tooLarge ? (
+                    <span>{dict.diff.imageTooLarge}</span>
+                  ) : imageDiff.newDataUri ? (
+                    <img src={imageDiff.newDataUri} alt={rightSideDisplay} />
+                  ) : (
+                    <span style={{ color: "var(--text-tertiary)" }}>{dict.common.none}</span>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -230,6 +434,19 @@ export function DiffViewer({
                   {file.deletions > 0 && <span style={{ color: "var(--status-deleted)" }}>-{file.deletions}</span>}
                 </span>
               </div>
+
+              {compareContext && viewMode === "side" && !file.isBinary && (
+                <div className="diff-side-header">
+                  <div className="diff-side-col">
+                    <span className="diff-side-badge left">{dict.diff.leftPrefix}</span>
+                    <span className="mono">{leftSideDisplay}</span>
+                  </div>
+                  <div className="diff-side-col">
+                    <span className="diff-side-badge right">{dict.diff.rightPrefix}</span>
+                    <span>{rightSideDisplay}</span>
+                  </div>
+                </div>
+              )}
 
               {file.isBinary ? (
                 <div style={{ padding: "12px 14px", fontFamily: "var(--font-sans)", color: "var(--text-secondary)" }}>

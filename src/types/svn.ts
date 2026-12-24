@@ -166,6 +166,28 @@ export interface ImageDiffData {
   tooLarge: boolean;
 }
 
+export type CompareRevisionStatus =
+  | "ok"
+  | "identical"
+  | "binary_diff"
+  | "binary_identical"
+  | "missing_in_revision"
+  | "missing_in_wc"
+  | "unversioned";
+
+export interface CompareRevisionResult {
+  path: string;
+  revision: string;
+  leftLabel: string;
+  rightLabel: string;
+  status: CompareRevisionStatus;
+  diff: DiffResult;
+  imageDiff?: ImageDiffData | null;
+  oldBytes?: number | null;
+  newBytes?: number | null;
+  note?: string | null;
+}
+
 export interface ShelfItem {
   id: string;
   name: string;

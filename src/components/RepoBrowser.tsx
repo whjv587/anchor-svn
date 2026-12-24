@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   Copy,
@@ -7,6 +7,7 @@ import {
   Folder,
   FolderPlus,
   GitBranch,
+  GitCompare,
   History,
   Lock,
   RefreshCw,
@@ -24,6 +25,8 @@ import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 interface RepoBrowserProps {
   dict: I18nDict;
   initialUrl: string;
+  activeWcUrl?: string | null;
+  onCompareWithWc?: (relPath: string, fullUrl: string, rev: string) => void;
   onCheckoutUrl: (url: string) => void;
   onExportUrl: (url: string) => void;
   onBranchUrl: (url: string) => void;
@@ -35,6 +38,8 @@ interface RepoBrowserProps {
 export function RepoBrowser({
   dict,
   initialUrl,
+  activeWcUrl,
+  onCompareWithWc,
   onCheckoutUrl,
   onExportUrl,
   onBranchUrl,
@@ -53,6 +58,20 @@ export function RepoBrowser({
   const [filePreview, setFilePreview] = useState<{ name: string; content: string } | null>(null);
   const listReqIdRef = useRef(0);
   const previewReqIdRef = useRef(0);
+
+  const selectedWcRelPath = useMemo(() => {
+    if (!selected || selected.kind !== "file" || !activeWcUrl) return null;
+    const base = activeWcUrl.trim().replace(/\/+$/, "");
+    if (!base) return null;
+    const targetUrl = selected.fullUrl.trim();
+    if (!targetUrl.startsWith(`${base}/`)) return null;
+    const rawRel = targetUrl.slice(base.length + 1);
+    try {
+      return decodeURIComponent(rawRel);
+    } catch {
+      return rawRel;
+    }
+  }, [selected, activeWcUrl]);
 
   const loadDir = async (url: string, rev = revInput) => {
     const clean = url.trim().replace(/\/+$/, "");
@@ -284,6 +303,22 @@ export function RepoBrowser({
           </button>
           {selected && (
             <>
+              {selectedWcRelPath && onCompareWithWc && (
+                <button
+                  className="btn sm"
+                  onClick={() =>
+                    onCompareWithWc(
+                      selectedWcRelPath,
+                      selected.fullUrl,
+                      revInput.trim() || "HEAD"
+                    )
+                  }
+                  title={dict.repo.compareWithWc}
+                >
+                  <GitCompare size={13} />
+                  <span>{dict.repo.compareWithWc}</span>
+                </button>
+              )}
               <button className="btn sm" onClick={() => void handleCopyUrl(selected.fullUrl)} title={dict.repo.copyUrl}>
                 <Copy size={12} />
               </button>

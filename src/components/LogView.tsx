@@ -21,6 +21,14 @@ interface LogViewProps {
   target: string; // wcPath or URL
   repoRoot?: string | null;
   highlightRev?: number | null;
+  canCompareWithWc?: boolean;
+  onComparePathWithWc?: (logPath: LogPath, rev: number) => void;
+  onPathContextMenu?: (
+    e: React.MouseEvent,
+    logPath: LogPath,
+    rev: number,
+    onViewCommitDiff: () => void
+  ) => void;
   onUpdateToRev?: (rev: number) => void;
   onReverseMerge?: (rev: number) => void;
   onBranchFromRev?: (rev: number) => void;
@@ -43,6 +51,9 @@ export function LogView({
   target,
   repoRoot,
   highlightRev,
+  canCompareWithWc,
+  onComparePathWithWc,
+  onPathContextMenu,
   onUpdateToRev,
   onReverseMerge,
   onBranchFromRev,
@@ -390,13 +401,29 @@ export function LogView({
                   <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                     {focusedEntry.paths.map((p: LogPath, idx: number) => {
                       const [pHead, pTail] = splitForMiddleEllipsis(p.path, "path");
+                      const isFile = p.kind !== "dir";
                       return (
-                        <button
+                        <div
                           key={`${p.path}-${idx}`}
-                          className={`tree-row ${focusedDiffTarget === p.path ? "selected" : ""}`}
+                          role="button"
+                          tabIndex={0}
+                          className={`tree-row log-path-row ${focusedDiffTarget === p.path ? "selected" : ""}`}
                           style={{ borderRadius: 5, borderBottom: "none", textAlign: "left", width: "100%" }}
                           title={p.path}
                           onClick={() => void loadRevDiff(focusedEntry.revision, p.path, ignoreWs)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              void loadRevDiff(focusedEntry.revision, p.path, ignoreWs);
+                            }
+                          }}
+                          onContextMenu={(e) => {
+                            if (onPathContextMenu) {
+                              onPathContextMenu(e, p, focusedEntry.revision, () => {
+                                void loadRevDiff(focusedEntry.revision, p.path, ignoreWs);
+                              });
+                            }
+                          }}
                         >
                           <span className={`st-badge ${actionClass(p.action)}`} style={{ flexShrink: 0 }}>{p.action}</span>
                           <span className="mono" style={{ flex: 1, minWidth: 0, fontSize: 11.4, overflow: "hidden" }}>
@@ -410,7 +437,20 @@ export function LogView({
                               ({dict.log.copyFrom} {p.copyfromPath}@{p.copyfromRev})
                             </span>
                           )}
-                        </button>
+                          {canCompareWithWc && isFile && onComparePathWithWc && (
+                            <button
+                              type="button"
+                              className="log-path-action"
+                              title={`${dict.log.compareWithWc} (r${focusedEntry.revision})`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onComparePathWithWc(p, focusedEntry.revision);
+                              }}
+                            >
+                              <GitCompare size={12} />
+                            </button>
+                          )}
+                        </div>
                       );
                     })}
                   </div>

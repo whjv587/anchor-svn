@@ -8,6 +8,7 @@ import type {
   CheckoutOptions,
   CleanupOptions,
   CommandOutputResult,
+  CompareRevisionResult,
   DiffResult,
   ImageDiffData,
   LogEntry,
@@ -383,6 +384,25 @@ export const api = {
   ) =>
     withAuthRetry(auth, (resolvedAuth) =>
       invoke<ImageDiffData | null>("svn_image_diff", { wcPath, relPath, auth: resolvedAuth })
+    ),
+
+  compareFileRevision: (
+    wcPath: string,
+    relPath: string,
+    revision: string,
+    repoTargetUrl?: string | null,
+    ignoreWhitespace?: boolean,
+    auth?: AuthOptions | null
+  ) =>
+    withAuthRetry(auth, (resolvedAuth) =>
+      invoke<CompareRevisionResult>("svn_compare_file_revision", {
+        wcPath,
+        relPath,
+        revision,
+        repoTargetUrl: repoTargetUrl ?? null,
+        ignoreWhitespace: ignoreWhitespace ?? false,
+        auth: resolvedAuth,
+      })
     ),
 
   log: (

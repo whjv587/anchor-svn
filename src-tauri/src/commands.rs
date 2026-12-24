@@ -10,9 +10,9 @@ use crate::state::AppState;
 use crate::svn::discovery::{discover_svn_binary, list_detected_svn_binaries, probe_svn_version};
 use crate::svn::models::{
     AppConfig, AppSettings, AuthOptions, BlameLine, BookmarkGroup, CheckoutOptions, CleanupOptions,
-    CommandOutputResult, DiffResult, ImageDiffData, LogEntry, MergeOptions, PropertyItem,
-    RepoBookmark, RepoEntry, ShelfItem, StatusEntry, SvnVersionInfo, WcDiskStats, WcInfo,
-    WorkingCopyBookmark,
+    CommandOutputResult, CompareRevisionResult, DiffResult, ImageDiffData, LogEntry, MergeOptions,
+    PropertyItem, RepoBookmark, RepoEntry, ShelfItem, StatusEntry, SvnVersionInfo, WcDiskStats,
+    WcInfo, WorkingCopyBookmark,
 };
 
 #[tauri::command]
@@ -432,6 +432,30 @@ pub async fn svn_image_diff(
 ) -> Result<Option<ImageDiffData>, SvnError> {
     let client = state.client(&app)?;
     client.image_diff(&wc_path, &rel_path, auth.as_ref()).await
+}
+
+#[tauri::command]
+pub async fn svn_compare_file_revision(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    wc_path: String,
+    rel_path: String,
+    revision: String,
+    repo_target_url: Option<String>,
+    ignore_whitespace: bool,
+    auth: Option<AuthOptions>,
+) -> Result<CompareRevisionResult, SvnError> {
+    let client = state.client(&app)?;
+    client
+        .compare_file_revision(
+            &wc_path,
+            &rel_path,
+            &revision,
+            repo_target_url.as_deref(),
+            ignore_whitespace,
+            auth.as_ref(),
+        )
+        .await
 }
 
 #[tauri::command]
