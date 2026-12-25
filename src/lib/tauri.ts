@@ -9,6 +9,7 @@ import type {
   CleanupOptions,
   CommandOutputResult,
   CompareRevisionResult,
+  ConflictFileInspection,
   DiffResult,
   ImageDiffData,
   LogEntry,
@@ -496,6 +497,26 @@ export const api = {
   resolve: (wcPath: string, paths: string[], accept: string, auth?: AuthOptions | null) =>
     withAuthRetry(auth, (resolvedAuth) =>
       invoke<CommandOutputResult>("svn_resolve", { wcPath, paths, accept, auth: resolvedAuth })
+    ),
+
+  inspectConflict: (wcPath: string, relPath: string) =>
+    invoke<ConflictFileInspection>("svn_inspect_conflict", { wcPath, relPath }),
+
+  saveConflictResolution: (
+    wcPath: string,
+    relPath: string,
+    content: string,
+    markResolved: boolean,
+    auth?: AuthOptions | null
+  ) =>
+    withAuthRetry(auth, (resolvedAuth) =>
+      invoke<CommandOutputResult>("svn_save_conflict_resolution", {
+        wcPath,
+        relPath,
+        content,
+        markResolved,
+        auth: resolvedAuth,
+      })
     ),
 
   switchUrl: (

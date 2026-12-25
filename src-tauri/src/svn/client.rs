@@ -5,6 +5,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use walkdir::WalkDir;
 
+use crate::conflict::inspect_conflict_file;
 use crate::diff_engine::{
     count_diff_stats, diff_text_buffers, image_mime_type, is_likely_binary, parse_unified_diff,
 };
@@ -12,8 +13,8 @@ use crate::error::SvnError;
 use crate::svn::discovery::{discover_svnadmin_sibling, probe_svn_version};
 use crate::svn::models::{
     AuthOptions, BlameLine, CheckoutOptions, CleanupOptions, CommandOutputResult,
-    CompareRevisionResult, DiffFile, DiffResult, ImageDiffData, LogEntry, MergeOptions,
-    PropertyItem, RepoEntry, StatusEntry, SvnVersionInfo, WcDiskStats, WcInfo,
+    CompareRevisionResult, ConflictFileInspection, DiffFile, DiffResult, ImageDiffData, LogEntry,
+    MergeOptions, PropertyItem, RepoEntry, StatusEntry, SvnVersionInfo, WcDiskStats, WcInfo,
 };
 use crate::svn::runner::SvnRunner;
 use crate::svn::xml_parser::{
@@ -1238,6 +1239,64 @@ impl SvnClient {
             .run_text(args, auth, Some(wc_path), None, true)
             .await?;
         Ok(Self::to_output_result(stdout, stderr))
+    }
+
+    pub async fn inspect_conflict(
+        &self,
+        wc_path: &str,
+        rel_path: &str,
+    ) -> Result<ConflictFileInspection, SvnError> {
+        let abs_str = Self::resolve_target_path(wc_path, rel_path);
+        let abs_path = PathBuf::from(&abs_str);
+        // Query `svn info --xml <target>` silently for conflict metadata & sidecar paths
+        let info_args = vec!["info".to_string(), "--xml".to_string(), abs_str.clone()];
+        let info_xml = self
+            .runner
+            .run_text(info_args, None, Some(wc_path), None, false)
+            .await
+            .ok()
+            .map(|(stdout, _)| stdout);
+        Ok(inspect_conflict_file(
+            rel_path,
+            &abs_path,
+            info_xml.as_deref(),
+        ))
+    }
+
+    pub async fn save_conflict_resolution(
+        &self,
+        wc_path: &str,
+        rel_path: &str,
+        content: &str,
+        mark_resolved: bool,
+        auth: Option<&AuthOptions>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        let abs_str = Self::resolve_target_path(wc_path, rel_path);
+        let abs_path = PathBuf::from(&abs_str);
+        let canonical_wc = std::fs::canonicalize(wc_path).unwrap_or_else(|_| PathBuf::from(wc_path));
+        if let Some(parent) = abs_path.parent() {
+            let canonical_parent =
+                std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+            if !canonical_parent.starts_with(&canonical_wc) {
+                return Err(SvnError::Io {
+                    message: format!(
+                        "Refusing to write outside working copy root: {}",
+                        abs_path.display()
+                    ),
+                });
+            }
+        }
+        tokio::fs::write(&abs_path, content.as_bytes()).await?;
+        if mark_resolved {
+            self.resolve(wc_path, &[rel_path.to_string()], "working", auth)
+                .await
+        } else {
+            Ok(CommandOutputResult {
+                stdout: format!("Saved merged content to {}", rel_path),
+                stderr: String::new(),
+                lines: vec![format!("Saved merged content to {}", rel_path)],
+            })
+        }
     }
 
     pub async fn switch(

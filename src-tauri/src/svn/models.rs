@@ -220,6 +220,67 @@ pub struct CompareRevisionResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ConflictLine {
+    pub line_no: usize,
+    pub text: String,
+    pub segments: Vec<InlineSegment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictSegment {
+    /// "common" | "conflict"
+    pub kind: String,
+    pub conflict_index: Option<usize>,
+    pub common_lines: Vec<String>,
+    pub common_start_line: usize,
+    pub mine_label: Option<String>,
+    pub base_label: Option<String>,
+    pub theirs_label: Option<String>,
+    pub mine_lines: Vec<ConflictLine>,
+    pub base_lines: Vec<String>,
+    pub theirs_lines: Vec<ConflictLine>,
+    pub raw_lines: Vec<String>,
+    pub start_line: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictSidecarInfo {
+    pub mine_file: Option<String>,
+    pub base_file: Option<String>,
+    pub theirs_file: Option<String>,
+    pub prop_reject_file: Option<String>,
+    pub mine_bytes: Option<u64>,
+    pub base_bytes: Option<u64>,
+    pub theirs_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictFileInspection {
+    pub rel_path: String,
+    pub abs_path: String,
+    /// "markers" | "no_markers_text" | "binary" | "missing" | "tree_only" | "prop_only"
+    pub mode: String,
+    pub has_text_conflict: bool,
+    pub has_prop_conflict: bool,
+    pub has_tree_conflict: bool,
+    pub tree_conflict_detail: Option<String>,
+    pub prop_reject_content: Option<String>,
+    pub eol: String,
+    pub trailing_newline: bool,
+    pub conflict_count: usize,
+    pub mine_label: String,
+    pub base_label: Option<String>,
+    pub theirs_label: String,
+    pub segments: Vec<ConflictSegment>,
+    pub working_text: Option<String>,
+    pub sidecars: ConflictSidecarInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ShelfItem {
     pub id: String,
     pub name: String,

@@ -272,7 +272,7 @@ fn apply_intraline_highlights(hunk: &mut DiffHunk) {
     }
 }
 
-fn compute_inline_segments(old_text: &str, new_text: &str) -> (Vec<InlineSegment>, Vec<InlineSegment>) {
+pub(crate) fn compute_inline_segments(old_text: &str, new_text: &str) -> (Vec<InlineSegment>, Vec<InlineSegment>) {
     let diff = TextDiff::from_words(old_text, new_text);
     let mut old_segs: Vec<InlineSegment> = Vec::new();
     let mut new_segs: Vec<InlineSegment> = Vec::new();

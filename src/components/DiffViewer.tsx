@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDown,
@@ -10,6 +10,7 @@ import {
   GitCompare,
   Info,
   Rows3,
+  ShieldAlert,
 } from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
 import { fmt } from "../i18n";
@@ -44,11 +45,35 @@ interface DiffViewerProps {
   emptyLabel?: string;
   compareContext?: DiffCompareContext | null;
   onCompareWithRevision?: () => void;
+  isConflicted?: boolean;
+  onResolveConflict?: () => void;
 }
 
 interface SidePair {
   left: DiffLine | null;
   right: DiffLine | null;
+}
+
+interface IndexedHunkData {
+  pairs: SidePair[];
+  /** Block index per unified line (-1 for context/meta) */
+  unifiedBlockIds: number[];
+  /** Block index per side-by-side pair (-1 for context/meta) */
+  sideBlockIds: number[];
+  /** Conflict index per unified line (-1 if not inside a conflict block) */
+  unifiedConflictIds: number[];
+  /** Conflict index per side-by-side pair (-1 if not inside a conflict block) */
+  sideConflictIds: number[];
+  /** Whether a unified line is a raw conflict marker line */
+  unifiedIsMarker: boolean[];
+  /** Whether a side pair contains a raw conflict marker line */
+  sideIsMarker: boolean[];
+}
+
+interface DiffNavigationIndex {
+  hunkData: Map<string, IndexedHunkData>;
+  totalDiffBlocks: number;
+  totalConflictBlocks: number;
 }
 
 function pairHunkLines(lines: DiffLine[]): SidePair[] {
@@ -88,6 +113,173 @@ function pairHunkLines(lines: DiffLine[]): SidePair[] {
   return pairs;
 }
 
+function classifyConflictMarker(content: string): "start" | "base" | "sep" | "end" | null {
+  if (content.startsWith("<<<<<<<") && (content.length === 7 || content[7] === " ")) {
+    return "start";
+  }
+  if (content.startsWith("|||||||") && (content.length === 7 || content[7] === " ")) {
+    return "base";
+  }
+  if (content.trimEnd() === "=======") {
+    return "sep";
+  }
+  if (content.startsWith(">>>>>>>") && (content.length === 7 || content[7] === " ")) {
+    return "end";
+  }
+  return null;
+}
+
+function buildNavigationIndex(diff: DiffResult | null): DiffNavigationIndex {
+  const hunkData = new Map<string, IndexedHunkData>();
+  if (!diff) {
+    return { hunkData, totalDiffBlocks: 0, totalConflictBlocks: 0 };
+  }
+
+  let nextBlockId = 0;
+  let nextConflictId = 0;
+
+  diff.files.forEach((file, fIdx) => {
+    if (file.isBinary) return;
+
+    file.hunks.forEach((hunk, hIdx) => {
+      const lines = hunk.lines;
+      const pairs = pairHunkLines(lines);
+
+      // 1. Assign contiguous change-block IDs for Unified lines
+      const unifiedBlockIds = new Array<number>(lines.length).fill(-1);
+      let inDiffRun = false;
+      let curUnifiedBlock = -1;
+      const hunkBaseBlockId = nextBlockId;
+
+      for (let i = 0; i < lines.length; i += 1) {
+        const isChange = lines[i].kind === "add" || lines[i].kind === "delete";
+        if (isChange) {
+          if (!inDiffRun) {
+            curUnifiedBlock = nextBlockId;
+            nextBlockId += 1;
+            inDiffRun = true;
+          }
+          unifiedBlockIds[i] = curUnifiedBlock;
+        } else {
+          inDiffRun = false;
+        }
+      }
+
+      // 2. Assign matching change-block IDs for Side-by-Side pairs
+      // Contiguous add/delete runs align 1-to-1 with pairHunkLines runs.
+      const sideBlockIds = new Array<number>(pairs.length).fill(-1);
+      let sideBlockCursor = hunkBaseBlockId;
+      let inSideRun = false;
+      let curSideBlock = -1;
+      for (let p = 0; p < pairs.length; p += 1) {
+        const pair = pairs[p];
+        const isChange =
+          (pair.left != null && pair.left.kind === "delete") ||
+          (pair.right != null && pair.right.kind === "add");
+        if (isChange) {
+          if (!inSideRun) {
+            curSideBlock = sideBlockCursor;
+            sideBlockCursor += 1;
+            inSideRun = true;
+          }
+          sideBlockIds[p] = curSideBlock;
+        } else {
+          inSideRun = false;
+        }
+      }
+
+      // 3. Detect conflict marker blocks in Unified lines (looking at non-deleted/working lines)
+      const unifiedConflictIds = new Array<number>(lines.length).fill(-1);
+      const unifiedIsMarker = new Array<boolean>(lines.length).fill(false);
+      let activeConflictId = -1;
+      const hunkBaseConflictId = nextConflictId;
+
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        // Ignore deleted lines from base when scanning working-copy conflict markers
+        if (line.kind === "delete") {
+          if (activeConflictId !== -1) {
+            unifiedConflictIds[i] = activeConflictId;
+          }
+          continue;
+        }
+        const marker = classifyConflictMarker(line.content);
+        if (marker === "start") {
+          activeConflictId = nextConflictId;
+          nextConflictId += 1;
+          unifiedConflictIds[i] = activeConflictId;
+          unifiedIsMarker[i] = true;
+        } else if (marker === "base" || marker === "sep") {
+          if (activeConflictId !== -1) {
+            unifiedConflictIds[i] = activeConflictId;
+            unifiedIsMarker[i] = true;
+          }
+        } else if (marker === "end") {
+          if (activeConflictId !== -1) {
+            unifiedConflictIds[i] = activeConflictId;
+            unifiedIsMarker[i] = true;
+            activeConflictId = -1;
+          }
+        } else if (activeConflictId !== -1) {
+          unifiedConflictIds[i] = activeConflictId;
+        }
+      }
+
+      // 4. Mirror conflict marker detection on Side-by-Side pairs (right side represents working copy)
+      const sideConflictIds = new Array<number>(pairs.length).fill(-1);
+      const sideIsMarker = new Array<boolean>(pairs.length).fill(false);
+      let sideConflictCursor = hunkBaseConflictId;
+      let activeSideConflict = -1;
+
+      for (let p = 0; p < pairs.length; p += 1) {
+        const right = pairs[p].right;
+        if (!right) {
+          if (activeSideConflict !== -1) {
+            sideConflictIds[p] = activeSideConflict;
+          }
+          continue;
+        }
+        const marker = classifyConflictMarker(right.content);
+        if (marker === "start") {
+          activeSideConflict = sideConflictCursor;
+          sideConflictCursor += 1;
+          sideConflictIds[p] = activeSideConflict;
+          sideIsMarker[p] = true;
+        } else if (marker === "base" || marker === "sep") {
+          if (activeSideConflict !== -1) {
+            sideConflictIds[p] = activeSideConflict;
+            sideIsMarker[p] = true;
+          }
+        } else if (marker === "end") {
+          if (activeSideConflict !== -1) {
+            sideConflictIds[p] = activeSideConflict;
+            sideIsMarker[p] = true;
+            activeSideConflict = -1;
+          }
+        } else if (activeSideConflict !== -1) {
+          sideConflictIds[p] = activeSideConflict;
+        }
+      }
+
+      hunkData.set(`${fIdx}-${hIdx}`, {
+        pairs,
+        unifiedBlockIds,
+        sideBlockIds,
+        unifiedConflictIds,
+        sideConflictIds,
+        unifiedIsMarker,
+        sideIsMarker,
+      });
+    });
+  });
+
+  return {
+    hunkData,
+    totalDiffBlocks: nextBlockId,
+    totalConflictBlocks: nextConflictId,
+  };
+}
+
 function renderLineContent(line: DiffLine, mode: "del" | "add" | "ctx") {
   if (line.segments && line.segments.length > 0 && mode !== "ctx") {
     const segCls = mode === "del" ? "diff-seg-del" : "diff-seg-add";
@@ -104,6 +296,14 @@ function renderLineContent(line: DiffLine, mode: "del" | "add" | "ctx") {
   return line.content || " ";
 }
 
+function isTopmostInteractiveSurface(el: HTMLElement | null): boolean {
+  if (!el || el.offsetParent === null) return false;
+  const backdrops = document.querySelectorAll(".modal-backdrop");
+  if (backdrops.length === 0) return true;
+  const topmost = backdrops[backdrops.length - 1];
+  return topmost.contains(el);
+}
+
 export function DiffViewer({
   dict,
   diff,
@@ -115,10 +315,23 @@ export function DiffViewer({
   emptyLabel,
   compareContext,
   onCompareWithRevision,
+  isConflicted,
+  onResolveConflict,
 }: DiffViewerProps) {
   const [viewMode, setViewMode] = useState<"side" | "unified">("side");
+  const containerRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const hunkIdxRef = useRef(0);
+
+  const navIndex = useMemo(() => buildNavigationIndex(diff), [diff]);
+  const [activeDiffIdx, setActiveDiffIdx] = useState<number>(-1);
+  const [activeConflictIdx, setActiveConflictIdx] = useState<number>(-1);
+  const [pulseKey, setPulseKey] = useState<number>(0);
+
+  // Reset active navigation indices whenever diff payload changes
+  useEffect(() => {
+    setActiveDiffIdx(navIndex.totalDiffBlocks > 0 ? 0 : -1);
+    setActiveConflictIdx(navIndex.totalConflictBlocks > 0 ? 0 : -1);
+  }, [diff, navIndex.totalDiffBlocks, navIndex.totalConflictBlocks]);
 
   const leftSideDisplay = compareContext ? compareContext.leftLabel : dict.diff.oldSide;
   const rightSideDisplay = compareContext
@@ -139,13 +352,103 @@ export function DiffViewer({
     );
   }, [diff]);
 
-  const jumpHunk = (delta: number) => {
-    if (!scrollRef.current) return;
-    const nodes = scrollRef.current.querySelectorAll<HTMLElement>("[data-diff-hunk]");
-    if (nodes.length === 0) return;
-    hunkIdxRef.current = (hunkIdxRef.current + delta + nodes.length) % nodes.length;
-    nodes[hunkIdxRef.current].scrollIntoView({ behavior: "smooth", block: "center" });
-  };
+  const scrollToAttribute = useCallback((attr: string, idx: number) => {
+    const container = scrollRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(`[${attr}="${idx}"]`);
+    if (target) {
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, []);
+
+  const jumpDiff = useCallback(
+    (delta: number) => {
+      const total = navIndex.totalDiffBlocks;
+      if (total <= 0) return;
+      setActiveDiffIdx((prev) => {
+        const next =
+          prev < 0
+            ? delta >= 0
+              ? 0
+              : total - 1
+            : (prev + delta + total) % total;
+        scrollToAttribute("data-diff-block-start", next);
+        return next;
+      });
+      setPulseKey((k) => k + 1);
+    },
+    [navIndex.totalDiffBlocks, scrollToAttribute]
+  );
+
+  const focusDiff = useCallback(
+    (idx: number, shouldScroll = false) => {
+      if (idx < 0 || idx >= navIndex.totalDiffBlocks) return;
+      setActiveDiffIdx(idx);
+      if (shouldScroll) {
+        scrollToAttribute("data-diff-block-start", idx);
+        setPulseKey((k) => k + 1);
+      }
+    },
+    [navIndex.totalDiffBlocks, scrollToAttribute]
+  );
+
+  const jumpConflict = useCallback(
+    (delta: number) => {
+      const total = navIndex.totalConflictBlocks;
+      if (total <= 0) return;
+      setActiveConflictIdx((prev) => {
+        const next =
+          prev < 0
+            ? delta >= 0
+              ? 0
+              : total - 1
+            : (prev + delta + total) % total;
+        scrollToAttribute("data-conflict-block-start", next);
+        return next;
+      });
+      setPulseKey((k) => k + 1);
+    },
+    [navIndex.totalConflictBlocks, scrollToAttribute]
+  );
+
+  const focusConflict = useCallback(
+    (idx: number, shouldScroll = false) => {
+      if (idx < 0 || idx >= navIndex.totalConflictBlocks) return;
+      setActiveConflictIdx(idx);
+      if (shouldScroll) {
+        scrollToAttribute("data-conflict-block-start", idx);
+        setPulseKey((k) => k + 1);
+      }
+    },
+    [navIndex.totalConflictBlocks, scrollToAttribute]
+  );
+
+  // TortoiseSVN-style keyboard shortcuts: F7 / Shift+F7 (diff), F8 / Shift+F8 (conflict)
+  useEffect(() => {
+    if (navIndex.totalDiffBlocks <= 0 && navIndex.totalConflictBlocks <= 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        (e.target as HTMLElement | null)?.isContentEditable
+      ) {
+        return;
+      }
+      if (!isTopmostInteractiveSurface(containerRef.current)) return;
+
+      if (e.key === "F7" && navIndex.totalDiffBlocks > 0) {
+        e.preventDefault();
+        jumpDiff(e.shiftKey ? -1 : 1);
+      } else if (e.key === "F8" && navIndex.totalConflictBlocks > 0) {
+        e.preventDefault();
+        jumpConflict(e.shiftKey ? -1 : 1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [navIndex.totalDiffBlocks, navIndex.totalConflictBlocks, jumpDiff, jumpConflict]);
 
   const renderCompareStatusCard = () => {
     if (!compareContext) return null;
@@ -240,11 +543,14 @@ export function DiffViewer({
   };
 
   const compareStatusCard = !loading ? renderCompareStatusCard() : null;
+  const showConflictBanner = Boolean(
+    !loading && onResolveConflict && (isConflicted || navIndex.totalConflictBlocks > 0)
+  );
 
   return (
-    <div className="diff-container">
+    <div className="diff-container" ref={containerRef} data-pulse-key={pulseKey}>
       <div className="diff-toolbar">
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div className="diff-toolbar-group">
           <div className="segmented">
             <button
               className={`seg-btn ${viewMode === "side" ? "active" : ""}`}
@@ -279,26 +585,107 @@ export function DiffViewer({
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div className="diff-toolbar-group right">
           {(totals.add > 0 || totals.del > 0) && (
             <span className="mono" style={{ fontSize: 11.5, display: "inline-flex", gap: 6 }}>
               <span style={{ color: "var(--status-added)" }}>+{totals.add}</span>
               <span style={{ color: "var(--status-deleted)" }}>-{totals.del}</span>
             </span>
           )}
-          {totals.hunks > 1 && (
-            <>
-              <button className="btn sm ghost" onClick={() => jumpHunk(-1)} title={dict.diff.prevHunk}>
+
+          {navIndex.totalConflictBlocks > 0 && (
+            <div className="diff-nav-group conflict" role="group" aria-label={dict.diff.nextConflict}>
+              <button
+                type="button"
+                className="diff-nav-btn"
+                onClick={() => jumpConflict(-1)}
+                title={`${dict.diff.prevConflict} (Shift+F8)`}
+              >
                 <ArrowUp size={12} />
               </button>
-              <button className="btn sm ghost" onClick={() => jumpHunk(1)} title={dict.diff.nextHunk}>
+              <button
+                type="button"
+                className="diff-nav-counter tabular"
+                onClick={() =>
+                  focusConflict(activeConflictIdx >= 0 ? activeConflictIdx : 0, true)
+                }
+                title={dict.diff.nextConflict}
+              >
+                {fmt(dict.diff.conflictCounter, {
+                  current: activeConflictIdx >= 0 ? activeConflictIdx + 1 : 1,
+                  total: navIndex.totalConflictBlocks,
+                })}
+              </button>
+              <button
+                type="button"
+                className="diff-nav-btn"
+                onClick={() => jumpConflict(1)}
+                title={`${dict.diff.nextConflict} (F8)`}
+              >
                 <ArrowDown size={12} />
               </button>
-            </>
+            </div>
+          )}
+
+          {navIndex.totalDiffBlocks > 0 && (
+            <div className="diff-nav-group" role="group" aria-label={dict.diff.nextDiff}>
+              <button
+                type="button"
+                className="diff-nav-btn"
+                onClick={() => jumpDiff(-1)}
+                title={`${dict.diff.prevDiff} (Shift+F7)`}
+              >
+                <ArrowUp size={12} />
+                <span className="diff-nav-label">{dict.diff.prevDiff}</span>
+              </button>
+              <button
+                type="button"
+                className="diff-nav-counter tabular"
+                onClick={() => focusDiff(activeDiffIdx >= 0 ? activeDiffIdx : 0, true)}
+                title={`${dict.diff.prevDiff} (Shift+F7) / ${dict.diff.nextDiff} (F7)`}
+              >
+                {fmt(dict.diff.diffCounter, {
+                  current: activeDiffIdx >= 0 ? activeDiffIdx + 1 : 1,
+                  total: navIndex.totalDiffBlocks,
+                })}
+              </button>
+              <button
+                type="button"
+                className="diff-nav-btn"
+                onClick={() => jumpDiff(1)}
+                title={`${dict.diff.nextDiff} (F7)`}
+              >
+                <span className="diff-nav-label">{dict.diff.nextDiff}</span>
+                <ArrowDown size={12} />
+              </button>
+            </div>
           )}
         </div>
         {loading && <IndeterminateBar subtle className="overlay-bar" />}
       </div>
+
+      {showConflictBanner && (
+        <div className="diff-conflict-banner">
+          <div className="diff-conflict-banner-info">
+            <ShieldAlert size={14} style={{ flexShrink: 0 }} />
+            <strong>{dict.diff.conflictBannerTitle}</strong>
+            <span>
+              {navIndex.totalConflictBlocks > 0
+                ? fmt(dict.diff.conflictBannerHint, { count: navIndex.totalConflictBlocks })
+                : dict.diff.conflictBannerGenericHint}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn sm primary"
+            onClick={onResolveConflict}
+            style={{ flexShrink: 0 }}
+          >
+            <ShieldAlert size={12} />
+            <span>{dict.diff.openConflictResolver}</span>
+          </button>
+        </div>
+      )}
 
       {compareContext && (
         <div className="diff-compare-banner">
@@ -454,84 +841,185 @@ export function DiffViewer({
                 </div>
               ) : (
                 <>
-                  {file.hunks.map((hunk: DiffHunk, hIdx: number) => (
-                    <div key={hIdx}>
-                      <div className="diff-hunk-header" data-diff-hunk={`${fIdx}-${hIdx}`}>
-                        {hunk.header}
-                      </div>
-                      {viewMode === "unified" ? (
-                        <table className="diff-table">
-                          <tbody>
-                            {hunk.lines.map((line, lIdx) => {
-                              const rowCls =
-                                line.kind === "add"
-                                  ? "diff-row-add"
-                                  : line.kind === "delete"
-                                  ? "diff-row-del"
+                  {file.hunks.map((hunk: DiffHunk, hIdx: number) => {
+                    const indexed = navIndex.hunkData.get(`${fIdx}-${hIdx}`);
+                    const pairs = indexed?.pairs ?? pairHunkLines(hunk.lines);
+                    return (
+                      <div key={hIdx}>
+                        <div className="diff-hunk-header" data-diff-hunk={`${fIdx}-${hIdx}`}>
+                          {hunk.header}
+                        </div>
+                        {viewMode === "unified" ? (
+                          <table className="diff-table">
+                            <tbody>
+                              {hunk.lines.map((line, lIdx) => {
+                                const blockId = indexed ? indexed.unifiedBlockIds[lIdx] : -1;
+                                const prevBlockId =
+                                  indexed && lIdx > 0 ? indexed.unifiedBlockIds[lIdx - 1] : -1;
+                                const nextBlockId =
+                                  indexed && lIdx + 1 < hunk.lines.length
+                                    ? indexed.unifiedBlockIds[lIdx + 1]
+                                    : -1;
+                                const isBlockStart = blockId !== -1 && blockId !== prevBlockId;
+                                const isBlockEnd = blockId !== -1 && blockId !== nextBlockId;
+                                const isActiveBlock = blockId !== -1 && blockId === activeDiffIdx;
+
+                                const conflictId = indexed ? indexed.unifiedConflictIds[lIdx] : -1;
+                                const prevConflictId =
+                                  indexed && lIdx > 0 ? indexed.unifiedConflictIds[lIdx - 1] : -1;
+                                const isConflictStart =
+                                  conflictId !== -1 && conflictId !== prevConflictId;
+                                const isActiveConflict =
+                                  conflictId !== -1 && conflictId === activeConflictIdx;
+                                const isMarker = indexed ? indexed.unifiedIsMarker[lIdx] : false;
+
+                                const rowCls = [
+                                  line.kind === "add"
+                                    ? "diff-row-add"
+                                    : line.kind === "delete"
+                                    ? "diff-row-del"
+                                    : "",
+                                  isActiveBlock ? "diff-block-active" : "",
+                                  isActiveBlock && isBlockStart ? "diff-block-active-start" : "",
+                                  isActiveBlock && isBlockEnd ? "diff-block-active-end" : "",
+                                  isMarker ? "diff-conflict-marker" : "",
+                                  isActiveConflict ? "diff-conflict-active" : "",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" ");
+
+                                const sign =
+                                  line.kind === "add" ? "+" : line.kind === "delete" ? "-" : " ";
+                                const mode =
+                                  line.kind === "add"
+                                    ? "add"
+                                    : line.kind === "delete"
+                                    ? "del"
+                                    : "ctx";
+                                return (
+                                  <tr
+                                    key={lIdx}
+                                    className={rowCls}
+                                    data-diff-block-start={isBlockStart ? blockId : undefined}
+                                    data-conflict-block-start={
+                                      isConflictStart ? conflictId : undefined
+                                    }
+                                    onClick={() => {
+                                      if (blockId !== -1) focusDiff(blockId, false);
+                                      if (conflictId !== -1) focusConflict(conflictId, false);
+                                    }}
+                                  >
+                                    <td className="diff-ln">{line.oldLineNo ?? ""}</td>
+                                    <td className="diff-ln">{line.newLineNo ?? ""}</td>
+                                    <td className="diff-sign">{sign}</td>
+                                    <td className="diff-code">{renderLineContent(line, mode)}</td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        ) : (
+                          <table className="diff-table">
+                            <colgroup>
+                              <col style={{ width: 46 }} />
+                              <col style={{ width: "calc(50% - 46px)" }} />
+                              <col style={{ width: 46 }} />
+                              <col style={{ width: "calc(50% - 46px)" }} />
+                            </colgroup>
+                            <tbody>
+                              {pairs.map((pair, pIdx) => {
+                                const l = pair.left;
+                                const r = pair.right;
+                                const blockId = indexed ? indexed.sideBlockIds[pIdx] : -1;
+                                const prevBlockId =
+                                  indexed && pIdx > 0 ? indexed.sideBlockIds[pIdx - 1] : -1;
+                                const nextBlockId =
+                                  indexed && pIdx + 1 < pairs.length
+                                    ? indexed.sideBlockIds[pIdx + 1]
+                                    : -1;
+                                const isBlockStart = blockId !== -1 && blockId !== prevBlockId;
+                                const isBlockEnd = blockId !== -1 && blockId !== nextBlockId;
+                                const isActiveBlock = blockId !== -1 && blockId === activeDiffIdx;
+
+                                const conflictId = indexed ? indexed.sideConflictIds[pIdx] : -1;
+                                const prevConflictId =
+                                  indexed && pIdx > 0 ? indexed.sideConflictIds[pIdx - 1] : -1;
+                                const isConflictStart =
+                                  conflictId !== -1 && conflictId !== prevConflictId;
+                                const isActiveConflict =
+                                  conflictId !== -1 && conflictId === activeConflictIdx;
+                                const isMarker = indexed ? indexed.sideIsMarker[pIdx] : false;
+
+                                const rowCls = [
+                                  isActiveBlock ? "diff-block-active" : "",
+                                  isActiveBlock && isBlockStart ? "diff-block-active-start" : "",
+                                  isActiveBlock && isBlockEnd ? "diff-block-active-end" : "",
+                                  isMarker ? "diff-conflict-marker" : "",
+                                  isActiveConflict ? "diff-conflict-active" : "",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" ");
+
+                                const lCls = !l
+                                  ? "diff-cell-empty"
+                                  : l.kind === "delete"
+                                  ? "diff-cell-del"
                                   : "";
-                              const sign = line.kind === "add" ? "+" : line.kind === "delete" ? "-" : " ";
-                              const mode = line.kind === "add" ? "add" : line.kind === "delete" ? "del" : "ctx";
-                              return (
-                                <tr key={lIdx} className={rowCls}>
-                                  <td className="diff-ln">{line.oldLineNo ?? ""}</td>
-                                  <td className="diff-ln">{line.newLineNo ?? ""}</td>
-                                  <td className="diff-sign">{sign}</td>
-                                  <td className="diff-code">{renderLineContent(line, mode)}</td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      ) : (
-                        <table className="diff-table">
-                          <colgroup>
-                            <col style={{ width: 46 }} />
-                            <col style={{ width: "calc(50% - 46px)" }} />
-                            <col style={{ width: 46 }} />
-                            <col style={{ width: "calc(50% - 46px)" }} />
-                          </colgroup>
-                          <tbody>
-                            {pairHunkLines(hunk.lines).map((pair, pIdx) => {
-                              const l = pair.left;
-                              const r = pair.right;
-                              const lCls = !l
-                                ? "diff-cell-empty"
-                                : l.kind === "delete"
-                                ? "diff-cell-del"
-                                : "";
-                              const lLnCls = !l
-                                ? "diff-cell-empty"
-                                : l.kind === "delete"
-                                ? "diff-cell-del-ln"
-                                : "";
-                              const rCls = !r
-                                ? "diff-cell-empty"
-                                : r.kind === "add"
-                                ? "diff-cell-add"
-                                : "";
-                              const rLnCls = !r
-                                ? "diff-cell-empty"
-                                : r.kind === "add"
-                                ? "diff-cell-add-ln"
-                                : "";
-                              return (
-                                <tr key={pIdx}>
-                                  <td className={`diff-ln ${lLnCls}`}>{l?.oldLineNo ?? ""}</td>
-                                  <td className={`diff-code ${lCls}`} style={{ borderRight: "1px solid var(--border-subtle)" }}>
-                                    {l ? renderLineContent(l, l.kind === "delete" ? "del" : "ctx") : ""}
-                                  </td>
-                                  <td className={`diff-ln ${rLnCls}`}>{r?.newLineNo ?? ""}</td>
-                                  <td className={`diff-code ${rCls}`}>
-                                    {r ? renderLineContent(r, r.kind === "add" ? "add" : "ctx") : ""}
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      )}
-                    </div>
-                  ))}
+                                const lLnCls = !l
+                                  ? "diff-cell-empty"
+                                  : l.kind === "delete"
+                                  ? "diff-cell-del-ln"
+                                  : "";
+                                const rCls = !r
+                                  ? "diff-cell-empty"
+                                  : r.kind === "add"
+                                  ? "diff-cell-add"
+                                  : "";
+                                const rLnCls = !r
+                                  ? "diff-cell-empty"
+                                  : r.kind === "add"
+                                  ? "diff-cell-add-ln"
+                                  : "";
+                                return (
+                                  <tr
+                                    key={pIdx}
+                                    className={rowCls}
+                                    data-diff-block-start={isBlockStart ? blockId : undefined}
+                                    data-conflict-block-start={
+                                      isConflictStart ? conflictId : undefined
+                                    }
+                                    onClick={() => {
+                                      if (blockId !== -1) focusDiff(blockId, false);
+                                      if (conflictId !== -1) focusConflict(conflictId, false);
+                                    }}
+                                  >
+                                    <td className={`diff-ln ${lLnCls}`}>{l?.oldLineNo ?? ""}</td>
+                                    <td
+                                      className={`diff-code ${lCls}`}
+                                      style={{ borderRight: "1px solid var(--border-subtle)" }}
+                                    >
+                                      {l
+                                        ? renderLineContent(
+                                            l,
+                                            l.kind === "delete" ? "del" : "ctx"
+                                          )
+                                        : ""}
+                                    </td>
+                                    <td className={`diff-ln ${rLnCls}`}>{r?.newLineNo ?? ""}</td>
+                                    <td className={`diff-code ${rCls}`}>
+                                      {r
+                                        ? renderLineContent(r, r.kind === "add" ? "add" : "ctx")
+                                        : ""}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    );
+                  })}
                   {file.rawMeta.length > 0 && (
                     <div
                       style={{

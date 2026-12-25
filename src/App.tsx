@@ -91,6 +91,7 @@ import { MergeModal } from "./components/modals/MergeModal";
 import { SwitchRelocateModal } from "./components/modals/SwitchRelocateModal";
 import { CleanupUpgradeModal } from "./components/modals/CleanupUpgradeModal";
 import { ConflictModal } from "./components/modals/ConflictModal";
+import { ConflictResolverModal } from "./components/modals/ConflictResolverModal";
 import { AuthModal } from "./components/modals/AuthModal";
 import { DialogModal } from "./components/modals/DialogModal";
 import { PatchExportModal } from "./components/modals/PatchExportModal";
@@ -114,6 +115,7 @@ type ModalState =
   | { type: "relocate" }
   | { type: "cleanup"; tab: "cleanup" | "upgrade" }
   | { type: "conflict"; paths: string[] }
+  | { type: "conflictResolver"; paths: string[] }
   | { type: "create-patch" }
   | { type: "apply-patch" }
   | { type: "export"; source?: string; revision?: string }
@@ -1621,6 +1623,12 @@ export default function App() {
               id: "resolve",
               label: dict.status.ctxResolve,
               icon: <ShieldAlert size={13} />,
+              onClick: () => setModal({ type: "conflictResolver", paths: conflictedTargets }),
+            },
+            {
+              id: "resolve-quick",
+              label: dict.status.ctxResolveQuick,
+              icon: <SlidersHorizontal size={13} />,
               onClick: () => setModal({ type: "conflict", paths: conflictedTargets }),
             },
           ]
@@ -2771,6 +2779,9 @@ export default function App() {
                   onCompareWithRevision={(entry) => {
                     openCompareRevision(entry.relPath, { itemStatus: entry.itemStatus });
                   }}
+                  onResolveConflict={(entry) => {
+                    setModal({ type: "conflictResolver", paths: [entry.relPath] });
+                  }}
                 />
               )}
 
@@ -3064,6 +3075,9 @@ export default function App() {
         <ConflictModal
           dict={dict}
           paths={modal.paths}
+          onOpenVisualResolver={() =>
+            setModal({ type: "conflictResolver", paths: modal.paths })
+          }
           onResolve={async (accept) => {
             const targetWcPath = activeWcPath;
             try {
@@ -3079,6 +3093,50 @@ export default function App() {
               throw err;
             }
           }}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === "conflictResolver" && activeWcPath && (
+        <ConflictResolverModal
+          dict={dict}
+          wcPath={activeWcPath}
+          paths={modal.paths}
+          onRefreshAfterResolve={async (resolvedPaths) => {
+            const targetWcPath = activeWcPath;
+            await refreshWc(targetWcPath, false, includeAllFiles, { reason: "write" });
+            if (
+              activeWcPathRef.current === targetWcPath &&
+              focusedEntry &&
+              resolvedPaths.includes(focusedEntry.relPath)
+            ) {
+              void loadDiffForEntry(targetWcPath, focusedEntry, ignoreWs);
+            }
+          }}
+          onQuickResolve={async (targetPaths, accept) => {
+            const targetWcPath = activeWcPath;
+            try {
+              await runTrackedOp(
+                { kind: "resolve", label: dict.loading.resolving, wcPath: targetWcPath, blocking: false },
+                async () => {
+                  await api.resolve(targetWcPath, targetPaths, accept);
+                  await refreshWc(targetWcPath, false, includeAllFiles, { reason: "write" });
+                  if (
+                    activeWcPathRef.current === targetWcPath &&
+                    focusedEntry &&
+                    targetPaths.includes(focusedEntry.relPath)
+                  ) {
+                    void loadDiffForEntry(targetWcPath, focusedEntry, ignoreWs);
+                  }
+                }
+              );
+            } catch (err) {
+              handleError(err, targetWcPath);
+              throw err;
+            }
+          }}
+          onNotify={(text, kind) => notifyForWc(activeWcPath, text, kind)}
+          onError={(err) => handleError(err, activeWcPath)}
           onClose={() => setModal(null)}
         />
       )}

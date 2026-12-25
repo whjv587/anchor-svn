@@ -48,6 +48,7 @@ interface StatusViewProps {
   onQuickCommit: (message: string, paths: string[]) => Promise<void>;
   onDoubleClickFile: (entry: StatusEntry) => void;
   onCompareWithRevision?: (entry: StatusEntry) => void;
+  onResolveConflict?: (entry: StatusEntry) => void;
 }
 
 interface TreeNodeSummary {
@@ -206,6 +207,7 @@ export function StatusView({
   onQuickCommit,
   onDoubleClickFile,
   onCompareWithRevision,
+  onResolveConflict,
 }: StatusViewProps) {
   const [viewMode, setViewMode] = useState<"changes" | "tree">("changes");
   const [filter, setFilter] = useState<StatusFilter>("all");
@@ -218,6 +220,13 @@ export function StatusView({
   const focusedEntry = useMemo(
     () => (focusedPath ? entries.find((e) => e.relPath === focusedPath) ?? null : null),
     [entries, focusedPath]
+  );
+
+  const focusedIsConflicted = Boolean(
+    focusedEntry &&
+      (focusedEntry.itemStatus === "conflicted" ||
+        focusedEntry.propsStatus === "conflicted" ||
+        focusedEntry.treeConflicted)
   );
 
   const counts = useMemo(() => {
@@ -759,6 +768,12 @@ export function StatusView({
             onCompareWithRevision={
               focusedEntry && !focusedEntry.isDir && onCompareWithRevision
                 ? () => onCompareWithRevision(focusedEntry)
+                : undefined
+            }
+            isConflicted={focusedIsConflicted}
+            onResolveConflict={
+              focusedEntry && focusedIsConflicted && onResolveConflict
+                ? () => onResolveConflict(focusedEntry)
                 : undefined
             }
           />

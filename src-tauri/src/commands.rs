@@ -10,9 +10,9 @@ use crate::state::AppState;
 use crate::svn::discovery::{discover_svn_binary, list_detected_svn_binaries, probe_svn_version};
 use crate::svn::models::{
     AppConfig, AppSettings, AuthOptions, BlameLine, BookmarkGroup, CheckoutOptions, CleanupOptions,
-    CommandOutputResult, CompareRevisionResult, DiffResult, ImageDiffData, LogEntry, MergeOptions,
-    PropertyItem, RepoBookmark, RepoEntry, ShelfItem, StatusEntry, SvnVersionInfo, WcDiskStats,
-    WcInfo, WorkingCopyBookmark,
+    CommandOutputResult, CompareRevisionResult, ConflictFileInspection, DiffResult, ImageDiffData,
+    LogEntry, MergeOptions, PropertyItem, RepoBookmark, RepoEntry, ShelfItem, StatusEntry,
+    SvnVersionInfo, WcDiskStats, WcInfo, WorkingCopyBookmark,
 };
 
 #[tauri::command]
@@ -669,6 +669,33 @@ pub async fn svn_resolve(
 ) -> Result<CommandOutputResult, SvnError> {
     let client = state.client(&app)?;
     client.resolve(&wc_path, &paths, &accept, auth.as_ref()).await
+}
+
+#[tauri::command]
+pub async fn svn_inspect_conflict(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    wc_path: String,
+    rel_path: String,
+) -> Result<ConflictFileInspection, SvnError> {
+    let client = state.client(&app)?;
+    client.inspect_conflict(&wc_path, &rel_path).await
+}
+
+#[tauri::command]
+pub async fn svn_save_conflict_resolution(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    wc_path: String,
+    rel_path: String,
+    content: String,
+    mark_resolved: bool,
+    auth: Option<AuthOptions>,
+) -> Result<CommandOutputResult, SvnError> {
+    let client = state.client(&app)?;
+    client
+        .save_conflict_resolution(&wc_path, &rel_path, &content, mark_resolved, auth.as_ref())
+        .await
 }
 
 #[tauri::command]

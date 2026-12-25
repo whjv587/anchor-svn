@@ -188,6 +188,65 @@ export interface CompareRevisionResult {
   note?: string | null;
 }
 
+export interface ConflictLine {
+  lineNo: number;
+  text: string;
+  segments: InlineSegment[];
+}
+
+export interface ConflictSegment {
+  kind: "common" | "conflict";
+  conflictIndex?: number | null;
+  commonLines: string[];
+  commonStartLine: number;
+  mineLabel?: string | null;
+  baseLabel?: string | null;
+  theirsLabel?: string | null;
+  mineLines: ConflictLine[];
+  baseLines: string[];
+  theirsLines: ConflictLine[];
+  rawLines: string[];
+  startLine: number;
+}
+
+export interface ConflictSidecarInfo {
+  mineFile?: string | null;
+  baseFile?: string | null;
+  theirsFile?: string | null;
+  propRejectFile?: string | null;
+  mineBytes?: number | null;
+  baseBytes?: number | null;
+  theirsBytes?: number | null;
+}
+
+export type ConflictInspectionMode =
+  | "markers"
+  | "no_markers_text"
+  | "binary"
+  | "missing"
+  | "tree_only"
+  | "prop_only";
+
+export interface ConflictFileInspection {
+  relPath: string;
+  absPath: string;
+  mode: ConflictInspectionMode;
+  hasTextConflict: boolean;
+  hasPropConflict: boolean;
+  hasTreeConflict: boolean;
+  treeConflictDetail?: string | null;
+  propRejectContent?: string | null;
+  eol: string;
+  trailingNewline: boolean;
+  conflictCount: number;
+  mineLabel: string;
+  baseLabel?: string | null;
+  theirsLabel: string;
+  segments: ConflictSegment[];
+  workingText?: string | null;
+  sidecars: ConflictSidecarInfo;
+}
+
 export interface ShelfItem {
   id: string;
   name: string;

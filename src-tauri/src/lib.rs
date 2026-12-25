@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod config;
+pub mod conflict;
 pub mod diff_engine;
 pub mod error;
 pub mod state;
@@ -136,6 +137,8 @@ pub fn run() {
             commands::svn_changelist_add,
             commands::svn_changelist_remove,
             commands::svn_resolve,
+            commands::svn_inspect_conflict,
+            commands::svn_save_conflict_resolution,
             commands::svn_switch,
             commands::svn_relocate,
             commands::svn_merge,
