@@ -119,6 +119,7 @@ export interface GlobalProgressOverlayProps {
   detail?: string | null;
   startedAt: number;
   cancellable?: boolean;
+  bottomOffset?: number;
   onCancel?: () => void;
   onShowConsole?: () => void;
 }
@@ -129,6 +130,7 @@ export function GlobalProgressOverlay({
   detail,
   startedAt,
   cancellable,
+  bottomOffset,
   onCancel,
   onShowConsole,
 }: GlobalProgressOverlayProps) {
@@ -143,7 +145,13 @@ export function GlobalProgressOverlay({
   }, [startedAt]);
 
   return (
-    <div className="global-op-backdrop" role="dialog" aria-modal="true" aria-busy="true">
+    <div
+      className="global-op-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-busy="true"
+      style={bottomOffset ? { paddingBottom: bottomOffset + 24 } : undefined}
+    >
       <div className="global-op-card">
         <div className="global-op-head">
           <div className="global-op-title">

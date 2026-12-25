@@ -1608,6 +1608,33 @@ button:disabled {
 .disk-bar-seg.meta { background: #94a3b8; }
 
 /* Activity Drawer */
+.activity-drawer-layer {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.activity-drawer-layer.elevated {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1120;
+  box-shadow: 0 -10px 34px rgba(0, 0, 0, 0.38);
+  animation: drawerSlideUp 0.14s ease-out;
+}
+
+@keyframes drawerSlideUp {
+  from {
+    opacity: 0.7;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .activity-drawer {
   display: flex;
   flex-direction: column;
@@ -2408,6 +2435,7 @@ button:disabled {
   align-items: center;
   justify-content: center;
   padding: 24px;
+  transition: padding-bottom 0.14s ease;
   animation: fadeInFast 0.14s ease-out;
 }
 

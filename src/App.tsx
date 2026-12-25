@@ -725,6 +725,9 @@ export default function App() {
     [statusEntries]
   );
 
+  const hasBlockingOverlay = Boolean(primaryBlockingOp && !modal && !authModal && !dialogModal);
+  const activityElevated = activityOpen && (hasBlockingOverlay || Boolean(modal));
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -737,6 +740,14 @@ export default function App() {
         if (dialogModal) {
           dialogModal.resolve(dialogModal.req.kind === "confirm" ? false : null);
           setDialogModal(null);
+          return;
+        }
+        if (contextMenu) {
+          setContextMenu(null);
+          return;
+        }
+        if (activityElevated) {
+          setActivityOpen(false);
           return;
         }
         if (modal) {
@@ -772,7 +783,7 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeWcPath, authModal, busy, dialogModal, includeAllFiles, modal, refreshWc]);
+  }, [activeWcPath, activityElevated, authModal, busy, contextMenu, dialogModal, includeAllFiles, modal, refreshWc]);
 
   const handleOpenExistingWc = async () => {
     const selected = await open({ directory: true, multiple: false });
@@ -2643,7 +2654,7 @@ export default function App() {
       </div>
 
       {activityOpen && (
-        <>
+        <div className={`activity-drawer-layer ${activityElevated ? "elevated" : ""}`}>
           <div className="splitter-h" onMouseDown={startActivityDrag} />
           <ActivityDrawer
             dict={dict}
@@ -2655,7 +2666,7 @@ export default function App() {
             onCancelTask={(id) => void api.cancelTask(id)}
             onClose={() => setActivityOpen(false)}
           />
-        </>
+        </div>
       )}
 
       {contextMenu && (
@@ -2668,13 +2679,14 @@ export default function App() {
       )}
 
       {/* Global progress overlay for blocking workspace operations (when no modal/dialog/auth is active) */}
-      {primaryBlockingOp && !modal && !authModal && !dialogModal && (
+      {hasBlockingOverlay && primaryBlockingOp && (
         <GlobalProgressOverlay
           dict={dict}
           label={primaryBlockingOp.label}
           detail={latestActivityLine}
           startedAt={primaryBlockingOp.startedAt}
           cancellable={Boolean(primaryBlockingOp.taskId)}
+          bottomOffset={activityOpen ? activityHeight : 0}
           onCancel={
             primaryBlockingOp.taskId
               ? () => void api.cancelTask(primaryBlockingOp.taskId!)
@@ -2927,7 +2939,10 @@ export default function App() {
       )}
 
       {/* Toasts */}
-      <div className="toast-stack">
+      <div
+        className="toast-stack"
+        style={activityElevated ? { bottom: activityHeight + 20 } : undefined}
+      >
         {toasts.map((t) => (
           <div key={t.id} className={`toast-item ${t.kind}`}>
             {t.kind === "success" ? (
