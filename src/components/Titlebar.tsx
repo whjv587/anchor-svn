@@ -26,6 +26,9 @@ interface TitlebarProps {
   activeWcInfo: WcInfo | null;
   activeWcPath: string | null;
   activeWcLabel?: string | null;
+  activeWcFallbackUrl?: string | null;
+  activeWcFallbackFormat?: number | null;
+  activeWcFallbackPristine?: boolean | null;
   modifiedCount: number;
   incomingCount: number;
   runningCount: number;
@@ -55,6 +58,9 @@ export function Titlebar({
   activeWcInfo,
   activeWcPath,
   activeWcLabel,
+  activeWcFallbackUrl,
+  activeWcFallbackFormat,
+  activeWcFallbackPristine,
   modifiedCount,
   incomingCount,
   runningCount,
@@ -77,14 +83,21 @@ export function Titlebar({
   onCycleTheme,
   onOpenSettings,
 }: TitlebarProps) {
-  const branch = activeWcInfo ? extractBranchLabel(activeWcInfo.relativeUrl, activeWcInfo.url) : "";
+  const effectiveUrl = activeWcInfo?.url || activeWcFallbackUrl || "";
+  const branch = activeWcInfo
+    ? extractBranchLabel(activeWcInfo.relativeUrl, activeWcInfo.url)
+    : effectiveUrl
+    ? extractBranchLabel("", effectiveUrl)
+    : "";
+  const effectiveFormat = activeWcInfo?.wcFormat ?? activeWcFallbackFormat ?? null;
+  const effectivePristine = activeWcInfo?.storePristine ?? activeWcFallbackPristine ?? null;
   const defaultTitle = activeWcPath ? baseName(activeWcPath) : "";
   const wcTitle = activeWcLabel?.trim() || defaultTitle;
   const wcTooltip = activeWcLabel?.trim() && activeWcPath
     ? `${activeWcLabel.trim()}\n${activeWcPath}`
     : (activeWcPath ?? "");
   const hasWc = Boolean(activeWcPath);
-  const isActive = busy || runningCount > 0;
+  const isActive = busy || runningCount > 0 || Boolean(activeOpLabel);
 
   return (
     <header className={`titlebar ${isMac ? "" : "non-mac"}`} data-tauri-drag-region>
@@ -101,7 +114,7 @@ export function Titlebar({
               {wcTitle}
             </span>
             {branch && (
-              <span className="titlebar-pill branch" title={activeWcInfo?.url}>
+              <span className="titlebar-pill branch" title={effectiveUrl}>
                 <GitBranch size={11} />
                 {branch}
               </span>
@@ -109,18 +122,18 @@ export function Titlebar({
             {activeWcInfo && (
               <span className="titlebar-pill mono">r{activeWcInfo.revision}</span>
             )}
-            {activeWcInfo?.wcFormat != null && (
+            {effectiveFormat != null && (
               <span
-                className={`titlebar-pill ${activeWcInfo.wcFormat >= 32 ? "svn115" : ""}`}
+                className={`titlebar-pill ${effectiveFormat >= 32 ? "svn115" : ""}`}
                 title={
-                  activeWcInfo.storePristine === false
+                  effectivePristine === false
                     ? dict.info.storePristineNo
                     : dict.info.storePristineYes
                 }
               >
                 {dict.toolbar.formatPrefix}
-                {activeWcInfo.wcFormat}
-                {activeWcInfo.storePristine === false ? ` · ${dict.toolbar.pristineOnDemand}` : ""}
+                {effectiveFormat}
+                {effectivePristine === false ? ` · ${dict.toolbar.pristineOnDemand}` : ""}
               </span>
             )}
           </>

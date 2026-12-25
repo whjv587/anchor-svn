@@ -116,9 +116,11 @@ function formatElapsed(ms: number): string {
 export interface GlobalProgressOverlayProps {
   dict: I18nDict;
   label: string;
+  wcName?: string | null;
   detail?: string | null;
   startedAt: number;
   cancellable?: boolean;
+  scoped?: boolean;
   bottomOffset?: number;
   onCancel?: () => void;
   onShowConsole?: () => void;
@@ -127,9 +129,11 @@ export interface GlobalProgressOverlayProps {
 export function GlobalProgressOverlay({
   dict,
   label,
+  wcName,
   detail,
   startedAt,
   cancellable,
+  scoped,
   bottomOffset,
   onCancel,
   onShowConsole,
@@ -146,7 +150,7 @@ export function GlobalProgressOverlay({
 
   return (
     <div
-      className="global-op-backdrop"
+      className={`global-op-backdrop ${scoped ? "scoped" : ""}`}
       role="dialog"
       aria-modal="true"
       aria-busy="true"
@@ -156,7 +160,9 @@ export function GlobalProgressOverlay({
         <div className="global-op-head">
           <div className="global-op-title">
             <Spinner size={18} className="global-op-spinner" />
-            <span>{label}</span>
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {wcName ? `${wcName} · ${label}` : label}
+            </span>
           </div>
           <span className="global-op-elapsed mono">{formatElapsed(elapsed)}</span>
         </div>

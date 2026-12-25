@@ -657,6 +657,7 @@ button:disabled {
 
 /* Center Panel */
 .main-panel {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -2437,6 +2438,10 @@ button:disabled {
   padding: 24px;
   transition: padding-bottom 0.14s ease;
   animation: fadeInFast 0.14s ease-out;
+}
+
+.global-op-backdrop.scoped {
+  position: absolute;
 }
 
 @keyframes fadeInFast {
