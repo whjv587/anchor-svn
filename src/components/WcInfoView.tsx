@@ -17,6 +17,7 @@ import type { WcDiskStats, WcInfo } from "../types/svn";
 import { fmt } from "../i18n";
 import { formatBytes, formatShortDate } from "../lib/format";
 import { api } from "../lib/tauri";
+import { wcCache } from "../lib/wcCache";
 
 interface WcInfoViewProps {
   dict: I18nDict;
@@ -48,10 +49,18 @@ export function WcInfoView({
   const [stats, setStats] = useState<WcDiskStats | null>(null);
   const [loadingStats, setLoadingStats] = useState(false);
 
-  const loadStats = async () => {
+  const loadStats = async (force = false) => {
+    const cached = wcCache.getDiskStatsCache(wcPath, info?.revision, info?.wcFormat);
+    if (cached) {
+      setStats(cached.stats);
+      if (!force && !cached.dirty && Date.now() - cached.updatedAt < 30_000) {
+        return;
+      }
+    }
     setLoadingStats(true);
     try {
       const s = await api.wcDiskStats(wcPath);
+      wcCache.setDiskStatsCache(wcPath, s, info?.revision, info?.wcFormat);
       setStats(s);
     } catch (err) {
       onError(err);
@@ -61,7 +70,7 @@ export function WcInfoView({
   };
 
   useEffect(() => {
-    void loadStats();
+    void loadStats(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wcPath, info?.revision, info?.wcFormat]);
 
@@ -79,7 +88,7 @@ export function WcInfoView({
             {dict.info.svn115Title}
           </h3>
           <div style={{ display: "flex", gap: 6 }}>
-            <button className="btn sm" onClick={() => { onRefresh(); void loadStats(); }} disabled={loadingStats}>
+            <button className="btn sm" onClick={() => { onRefresh(); void loadStats(true); }} disabled={loadingStats}>
               <RefreshCw size={12} className={loadingStats ? "spin" : ""} />
               <span>{dict.common.refresh}</span>
             </button>

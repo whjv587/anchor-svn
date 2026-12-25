@@ -106,6 +106,7 @@ pub fn run() {
             commands::upsert_bookmark_group,
             commands::remove_bookmark_group,
             commands::watch_working_copy,
+            commands::unwatch_working_copy,
             commands::cancel_task,
             commands::svn_info,
             commands::svn_wc_disk_stats,

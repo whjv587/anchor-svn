@@ -40,6 +40,7 @@ import {
   registerAuthPromptHandler,
   type AuthPromptRequest,
 } from "./lib/tauri";
+import { wcCache } from "./lib/wcCache";
 import {
   confirmDialog,
   promptDialog,
@@ -149,6 +150,7 @@ export default function App() {
 
   const [statusEntries, setStatusEntries] = useState<StatusEntry[]>([]);
   const [statusLoading, setStatusLoading] = useState(false);
+  const [hasCachedStatus, setHasCachedStatus] = useState(false);
   const [includeAllFiles, setIncludeAllFiles] = useState(false);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [focusedEntry, setFocusedEntry] = useState<StatusEntry | null>(null);
@@ -165,7 +167,7 @@ export default function App() {
   const [propsTarget, setPropsTarget] = useState<string>("");
 
   const [activeOps, setActiveOps] = useState<
-    Array<{ id: number; kind: string; label: string; blocking: boolean; taskId?: string; startedAt: number }>
+    Array<{ id: number; kind: string; label: string; blocking: boolean; background?: boolean; taskId?: string; startedAt: number }>
   >([]);
   const [latestActivityLine, setLatestActivityLine] = useState<string | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
@@ -182,9 +184,25 @@ export default function App() {
   const overlaySeqRef = useRef(0);
   const opSeqRef = useRef(0);
   const diffReqIdRef = useRef(0);
+  const activeWcPathRef = useRef<string | null>(null);
+  const prevWcPathRef = useRef<string | null>(null);
+  const focusedEntryRef = useRef<StatusEntry | null>(null);
+  const selectedPathsRef = useRef<Set<string>>(new Set());
+  const refreshSeqRef = useRef(0);
+  const inFlightRefreshRef = useRef<{ seq: number; wcPath: string; taskIds: string[] } | null>(null);
+  const fsDebounceTimerRef = useRef<number | null>(null);
 
-  const busy = activeOps.length > 0;
-  const primaryOp = activeOps.length > 0 ? activeOps[activeOps.length - 1] : null;
+  activeWcPathRef.current = activeWcPath;
+  focusedEntryRef.current = focusedEntry;
+  selectedPathsRef.current = selectedPaths;
+
+  const busy = activeOps.some((op) => !op.background);
+  const primaryOp = useMemo(() => {
+    for (let i = activeOps.length - 1; i >= 0; i -= 1) {
+      if (!activeOps[i].background) return activeOps[i];
+    }
+    return activeOps.length > 0 ? activeOps[activeOps.length - 1] : null;
+  }, [activeOps]);
   const primaryBlockingOp = useMemo(() => {
     for (let i = activeOps.length - 1; i >= 0; i -= 1) {
       if (activeOps[i].blocking) return activeOps[i];
@@ -194,7 +212,7 @@ export default function App() {
 
   const runTrackedOp = useCallback(
     async <T,>(
-      opts: { kind: string; label: string; blocking?: boolean; taskId?: string },
+      opts: { kind: string; label: string; blocking?: boolean; background?: boolean; taskId?: string },
       fn: () => Promise<T>
     ): Promise<T> => {
       opSeqRef.current += 1;
@@ -204,10 +222,13 @@ export default function App() {
         kind: opts.kind,
         label: opts.label,
         blocking: Boolean(opts.blocking),
+        background: Boolean(opts.background),
         taskId: opts.taskId,
         startedAt: Date.now(),
       };
-      setLatestActivityLine(null);
+      if (!opts.background) {
+        setLatestActivityLine(null);
+      }
       setActiveOps((prev) => [...prev, op]);
       try {
         return await fn();
@@ -363,23 +384,128 @@ export default function App() {
     [handleError, ignoreWs]
   );
 
+  const logPerfEvent = useCallback((line: string, durationMs?: number) => {
+    console.info(`[AnchorSVN Perf] ${line}`);
+    const ev: ActivityEvent = {
+      taskId: "perf",
+      command: "perf",
+      stream: durationMs != null ? "done" : "meta",
+      line,
+      exitCode: durationMs != null ? 0 : null,
+      durationMs: durationMs ?? null,
+      timestamp: new Date().toISOString(),
+    };
+    setActivityEvents((prev) => {
+      const next = prev.length > 800 ? prev.slice(prev.length - 600) : prev;
+      return [...next, ev];
+    });
+  }, []);
+
+  const cancelInFlightRefresh = useCallback(
+    (reason?: string) => {
+      const cur = inFlightRefreshRef.current;
+      if (!cur) return;
+      inFlightRefreshRef.current = null;
+      for (const tid of cur.taskIds) {
+        void api.cancelTask(tid).catch(() => {});
+      }
+      logPerfEvent(
+        `[Perf] Cancelled in-flight refresh for "${baseName(cur.wcPath)}"${reason ? ` (${reason})` : ""}`
+      );
+    },
+    [logPerfEvent]
+  );
+
   const refreshWc = useCallback(
-    async (wcPath: string, checkUpdates = false, incAll = includeAllFiles) => {
+    async (
+      wcPath: string,
+      checkUpdates = false,
+      incAll = includeAllFiles,
+      opts?: {
+        background?: boolean;
+        reason?: "switch" | "manual" | "write" | "fs-watch" | "toggle-all";
+        cacheHit?: boolean;
+        invalidate?: {
+          includeLog?: boolean;
+          includeProps?: boolean;
+          includeDiskStats?: boolean;
+        };
+      }
+    ) => {
+      const reason = opts?.reason ?? "manual";
+      if (opts?.invalidate) {
+        wcCache.markWcDirty(wcPath, opts.invalidate);
+      } else if (reason === "manual" || reason === "write" || checkUpdates) {
+        wcCache.markWcDirty(wcPath, {
+          includeLog: true,
+          includeProps: true,
+          includeDiskStats: true,
+        });
+      }
+
+      cancelInFlightRefresh(reason === "switch" ? "switched WC" : undefined);
+      refreshSeqRef.current += 1;
+      const seq = refreshSeqRef.current;
+      const infoTaskId = crypto.randomUUID();
+      const statusTaskId = crypto.randomUUID();
+      inFlightRefreshRef.current = { seq, wcPath, taskIds: [infoTaskId, statusTaskId] };
+
+      const isBackground = Boolean(opts?.background && !checkUpdates);
       setStatusLoading(true);
+      const tStart = performance.now();
+      let infoMs = 0;
+      let statusMs = 0;
+
       try {
         await runTrackedOp(
           {
             kind: checkUpdates ? "check-updates" : "refresh",
             label: checkUpdates ? dict.loading.checkingUpdates : dict.loading.refreshing,
             blocking: false,
+            background: isBackground,
           },
           async () => {
-            const [info, statuses] = await Promise.all([
-              api.wcInfo(wcPath, null),
-              api.status(wcPath, checkUpdates, true, incAll),
-            ]);
+            const infoPromise = (async () => {
+              const t0 = performance.now();
+              const res = await api.wcInfo(wcPath, null, null, infoTaskId);
+              infoMs = Math.round(performance.now() - t0);
+              return res;
+            })();
+            const statusPromise = (async () => {
+              const t0 = performance.now();
+              const res = await api.status(wcPath, checkUpdates, true, incAll, null, statusTaskId);
+              statusMs = Math.round(performance.now() - t0);
+              return res;
+            })();
+
+            const [info, statuses] = await Promise.all([infoPromise, statusPromise]);
+            const totalMs = Math.round(performance.now() - tStart);
+
+            // Always persist fresh snapshot to cache for this wcPath
+            wcCache.setWcData(wcPath, info, statuses, incAll);
+
+            const modCount = statuses.filter((s) =>
+              isModifiedLike(s.itemStatus, s.propsStatus, s.treeConflicted)
+            ).length;
+            const confCount = statuses.filter(
+              (s) =>
+                s.itemStatus === "conflicted" ||
+                s.propsStatus === "conflicted" ||
+                s.treeConflicted
+            ).length;
+            setWcChangeCounts((prev) => ({
+              ...prev,
+              [wcPath]: { modified: modCount, conflicted: confCount },
+            }));
+
+            // Discard UI updates if superseded by a newer refresh or WC switch
+            if (seq !== refreshSeqRef.current || activeWcPathRef.current !== wcPath) {
+              return;
+            }
+
             setActiveWcInfo(info);
             setStatusEntries(statuses);
+            setHasCachedStatus(true);
             setSelectedPaths((prev) => {
               if (prev.size === 0) return prev;
               const valid = new Set(statuses.map((s) => s.relPath));
@@ -392,76 +518,197 @@ export default function App() {
               return changed ? next : prev;
             });
 
-            const modCount = statuses.filter((s) => isModifiedLike(s.itemStatus, s.propsStatus, s.treeConflicted)).length;
-            const confCount = statuses.filter((s) => s.itemStatus === "conflicted" || s.propsStatus === "conflicted" || s.treeConflicted).length;
-            setWcChangeCounts((prev) => ({
-              ...prev,
-              [wcPath]: { modified: modCount, conflicted: confCount },
-            }));
+            // Only persist bookmark metadata when URL/format/pristine actually changed (non-blocking)
+            if (wcCache.shouldUpsertWcMeta(wcPath, info)) {
+              wcCache.markWcMetaUpserted(wcPath, info);
+              void api
+                .upsertWorkingCopy({
+                  id: wcPath,
+                  name: baseName(wcPath),
+                  path: wcPath,
+                  url: info.url,
+                  wcFormat: info.wcFormat ?? null,
+                  storePristine: info.storePristine ?? null,
+                  lastOpened: new Date().toISOString(),
+                })
+                .then((updatedCfg) => setConfig(updatedCfg))
+                .catch(() => {});
+            }
 
-            // Update bookmark metadata silently
-            const updatedCfg = await api.upsertWorkingCopy({
-              id: wcPath,
-              name: baseName(wcPath),
-              path: wcPath,
-              url: info.url,
-              wcFormat: info.wcFormat ?? null,
-              storePristine: info.storePristine ?? null,
-              lastOpened: new Date().toISOString(),
-            });
-            setConfig(updatedCfg);
-
-            // Keep selection in sync
-            if (focusedEntry) {
-              const still = statuses.find((s) => s.relPath === focusedEntry.relPath) ?? null;
+            // Keep focused file & diff in sync
+            const curFocused = focusedEntryRef.current;
+            if (curFocused) {
+              const still = statuses.find((s) => s.relPath === curFocused.relPath) ?? null;
               setFocusedEntry(still);
-              if (still) void loadDiffForEntry(wcPath, still);
-              else {
+              if (still) {
+                if (reason !== "switch" || !opts?.cacheHit) {
+                  void loadDiffForEntry(wcPath, still);
+                }
+              } else {
                 setDiff(null);
                 setImageDiff(null);
               }
             }
+
+            const modeTag = opts?.cacheHit
+              ? "SWR revalidate"
+              : reason === "switch"
+              ? "Cold load"
+              : reason === "fs-watch"
+              ? "FS watch refresh"
+              : reason === "write"
+              ? "Post-write refresh"
+              : checkUpdates
+              ? "Check updates (-u)"
+              : "Refresh";
+            logPerfEvent(
+              `[Perf] ${modeTag} "${baseName(wcPath)}": info ${infoMs}ms, status ${statusMs}ms, total ${totalMs}ms (${statuses.length} items)`,
+              totalMs
+            );
           }
         );
       } catch (err) {
-        handleError(err);
+        if (seq === refreshSeqRef.current && parseStructuredError(err)?.kind !== "Cancelled") {
+          handleError(err);
+        }
       } finally {
-        setStatusLoading(false);
+        if (inFlightRefreshRef.current?.seq === seq) {
+          inFlightRefreshRef.current = null;
+        }
+        if (seq === refreshSeqRef.current) {
+          setStatusLoading(false);
+        }
       }
     },
     [
+      cancelInFlightRefresh,
       dict.loading.checkingUpdates,
       dict.loading.refreshing,
-      focusedEntry,
       handleError,
       includeAllFiles,
       loadDiffForEntry,
+      logPerfEvent,
       runTrackedOp,
     ]
   );
 
-  // When active WC changes, load it and attach watcher
+  // When active WC changes: save previous selection, hydrate SWR cache instantly, attach LRU watcher, revalidate in background
   useEffect(() => {
+    const prevWc = prevWcPathRef.current;
+    if (prevWc && prevWc !== activeWcPath) {
+      wcCache.saveWcUiSelection(
+        prevWc,
+        focusedEntryRef.current?.relPath ?? null,
+        Array.from(selectedPathsRef.current)
+      );
+    }
+    prevWcPathRef.current = activeWcPath;
+
+    if (fsDebounceTimerRef.current != null) {
+      window.clearTimeout(fsDebounceTimerRef.current);
+      fsDebounceTimerRef.current = null;
+    }
+
+    diffReqIdRef.current += 1;
+
     if (!activeWcPath) {
+      cancelInFlightRefresh("deselected WC");
       setActiveWcInfo(null);
-      void api.watchWorkingCopy(null);
+      setStatusEntries([]);
+      setHasCachedStatus(false);
+      setFocusedEntry(null);
+      setSelectedPaths(new Set());
+      setDiff(null);
+      setImageDiff(null);
       return;
     }
+
+    const tSwitch = performance.now();
     setLogTarget(activeWcPath);
-    setFocusedEntry(null);
-    setSelectedPaths(new Set());
-    setDiff(null);
-    setImageDiff(null);
-    void api.watchWorkingCopy(activeWcPath);
-    void refreshWc(activeWcPath, false, includeAllFiles);
+
+    // Non-blocking LRU watcher touch/attach (0ms when already in pool)
+    void api
+      .watchWorkingCopy(activeWcPath)
+      .then(() => wcCache.markWatcherAttached(activeWcPath))
+      .catch(() => {});
+
+    const cached = wcCache.getWcSnapshot(activeWcPath, includeAllFiles);
+    if (cached) {
+      setActiveWcInfo(cached.info);
+      setStatusEntries(cached.entries);
+      setHasCachedStatus(true);
+
+      const validSet = new Set(cached.entries.map((e) => e.relPath));
+      const restoredSelected = new Set(cached.selectedRelPaths.filter((p) => validSet.has(p)));
+      const restoredFocused = cached.focusedRelPath
+        ? cached.entries.find((e) => e.relPath === cached.focusedRelPath) ?? null
+        : null;
+      setSelectedPaths(restoredSelected);
+      setFocusedEntry(restoredFocused);
+      setDiff(null);
+      setImageDiff(null);
+      if (restoredFocused) {
+        void loadDiffForEntry(activeWcPath, restoredFocused);
+      }
+
+      const hydrateMs = Math.max(0.1, performance.now() - tSwitch);
+      const ageMs = Date.now() - cached.updatedAt;
+
+      if (!cached.dirty && cached.watcherAttached && ageMs < 5000) {
+        cancelInFlightRefresh("switched to fresh cached WC");
+        setStatusLoading(false);
+        logPerfEvent(
+          `[Perf] Switch "${baseName(activeWcPath)}": instant cache hit (${hydrateMs.toFixed(1)}ms, fresh ${Math.round(ageMs)}ms ago — skipped svn status)`,
+          Math.round(hydrateMs)
+        );
+      } else {
+        logPerfEvent(
+          `[Perf] Switch "${baseName(activeWcPath)}": instant cache hit (${hydrateMs.toFixed(1)}ms), revalidating in background…`
+        );
+        void refreshWc(activeWcPath, false, includeAllFiles, {
+          background: true,
+          reason: "switch",
+          cacheHit: true,
+        });
+      }
+    } else {
+      setActiveWcInfo(wcCache.getWcInfo(activeWcPath));
+      setStatusEntries([]);
+      setHasCachedStatus(false);
+      setFocusedEntry(null);
+      setSelectedPaths(new Set());
+      setDiff(null);
+      setImageDiff(null);
+      void refreshWc(activeWcPath, false, includeAllFiles, {
+        background: false,
+        reason: "switch",
+        cacheHit: false,
+      });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeWcPath]);
 
-  // Listen to debounced FS changes
+  // Listen to debounced FS changes from the LRU watcher pool (invalidates both active and inactive WC caches)
   useEffect(() => {
     const unlisten = listen<string>("wc:fs-changed", (ev) => {
-      if (activeWcPath && ev.payload === activeWcPath && !busy) {
-        void refreshWc(activeWcPath, false, includeAllFiles);
+      const changedWc = ev.payload;
+      if (!changedWc) return;
+      wcCache.markWcDirty(changedWc, { includeProps: true, includeDiskStats: true });
+
+      if (activeWcPath && changedWc === activeWcPath && !busy) {
+        if (fsDebounceTimerRef.current != null) {
+          window.clearTimeout(fsDebounceTimerRef.current);
+        }
+        fsDebounceTimerRef.current = window.setTimeout(() => {
+          fsDebounceTimerRef.current = null;
+          if (activeWcPathRef.current === changedWc) {
+            void refreshWc(changedWc, false, includeAllFiles, {
+              background: true,
+              reason: "fs-watch",
+              cacheHit: true,
+            });
+          }
+        }, 250);
       }
     });
     return () => {
@@ -643,7 +890,7 @@ export default function App() {
         async () => {
           await api.update(activeWcPath, [], revision ?? null, null, false, null, taskId);
           notify(dict.toast.updated, "success");
-          await refreshWc(activeWcPath, false, includeAllFiles);
+          await refreshWc(activeWcPath, false, includeAllFiles, { reason: "write" });
         }
       );
     } catch (err) {
@@ -674,7 +921,7 @@ export default function App() {
           const cfg = await api.getConfig();
           setConfig(cfg);
           setSelectedPaths(new Set());
-          await refreshWc(activeWcPath, false, includeAllFiles);
+          await refreshWc(activeWcPath, false, includeAllFiles, { reason: "write" });
         }
       );
     } catch (err) {
@@ -696,7 +943,7 @@ export default function App() {
         async () => {
           await api.copy(src, dst, message, revision, parents);
           notify(dict.toast.committed, "success");
-          if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
+          if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles, { reason: "write" });
         }
       );
     } catch (err) {
@@ -719,7 +966,7 @@ export default function App() {
           const res = await api.merge(opts, taskId);
           if (!opts.dryRun) {
             notify(dict.toast.merged, "success");
-            if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
+            if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles, { reason: "write" });
           }
           return res;
         }
@@ -739,7 +986,7 @@ export default function App() {
         async () => {
           await api.switchUrl(activeWcPath, url, revision, ignoreAncestry, null, taskId);
           notify(dict.toast.switched, "success");
-          await refreshWc(activeWcPath, false, includeAllFiles);
+          await refreshWc(activeWcPath, false, includeAllFiles, { reason: "write" });
         }
       );
     } catch (err) {
@@ -756,7 +1003,7 @@ export default function App() {
         async () => {
           await api.relocate(activeWcPath, fromUrl, toUrl);
           notify(dict.toast.relocated, "success");
-          await refreshWc(activeWcPath, false, includeAllFiles);
+          await refreshWc(activeWcPath, false, includeAllFiles, { reason: "write" });
         }
       );
     } catch (err) {
@@ -772,7 +1019,7 @@ export default function App() {
         async () => {
           await api.cleanup(opts);
           notify(dict.toast.cleaned, "success");
-          if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles);
+          if (activeWcPath) await refreshWc(activeWcPath, false, includeAllFiles, { reason: "write" });
         }
       );
     } catch (err) {
@@ -789,7 +1036,7 @@ export default function App() {
         async () => {
           await api.upgrade(activeWcPath, compatibleVersion);
           notify(dict.toast.upgraded, "success");
-          await refreshWc(activeWcPath, false, includeAllFiles);
+          await refreshWc(activeWcPath, false, includeAllFiles, { reason: "write" });
         }
       );
     } catch (err) {
@@ -1738,6 +1985,8 @@ export default function App() {
     if (!ok) return;
     try {
       const updated = await api.removeWorkingCopy(wc.id);
+      wcCache.purgeWc(wc.path);
+      void api.unwatchWorkingCopy(wc.path).catch(() => {});
       setConfig(updated);
       setWcChangeCounts((prev) => {
         const next = { ...prev };
@@ -1749,6 +1998,7 @@ export default function App() {
         setActiveWcPath(nextWcPath);
         setActiveWcInfo(null);
         setStatusEntries([]);
+        setHasCachedStatus(false);
         setFocusedEntry(null);
         setSelectedPaths(new Set());
         setDiff(null);
@@ -1885,9 +2135,17 @@ export default function App() {
           label: dict.common.refresh,
           icon: <RefreshCw size={13} />,
           onClick: () => {
+            wcCache.markWcDirty(wc.path, {
+              includeLog: true,
+              includeProps: true,
+              includeDiskStats: true,
+            });
             setActiveRepoUrl(null);
-            setActiveWcPath(wc.path);
-            void refreshWc(wc.path, false, includeAllFiles);
+            if (activeWcPath === wc.path) {
+              void refreshWc(wc.path, false, includeAllFiles, { reason: "manual" });
+            } else {
+              setActiveWcPath(wc.path);
+            }
           },
         },
         { id: "sep-rem", label: "", separator: true },
@@ -2201,11 +2459,30 @@ export default function App() {
                   dict={dict}
                   entries={statusEntries}
                   loading={statusLoading}
+                  hasCachedData={hasCachedStatus}
                   includeAll={includeAllFiles}
                   onToggleIncludeAll={() => {
                     const next = !includeAllFiles;
                     setIncludeAllFiles(next);
-                    if (activeWcPath) void refreshWc(activeWcPath, false, next);
+                    if (activeWcPath) {
+                      const cached = wcCache.getWcSnapshot(activeWcPath, next);
+                      if (cached) {
+                        setStatusEntries(cached.entries);
+                        setHasCachedStatus(true);
+                        void refreshWc(activeWcPath, false, next, {
+                          background: true,
+                          reason: "toggle-all",
+                          cacheHit: true,
+                        });
+                      } else {
+                        setHasCachedStatus(false);
+                        void refreshWc(activeWcPath, false, next, {
+                          background: false,
+                          reason: "toggle-all",
+                          cacheHit: false,
+                        });
+                      }
+                    }
                   }}
                   selectedPaths={selectedPaths}
                   onSelectPaths={setSelectedPaths}
@@ -2243,6 +2520,7 @@ export default function App() {
                 <LogView
                   dict={dict}
                   target={logTarget || activeWcPath}
+                  wcPath={activeWcPath}
                   repoRoot={activeWcInfo?.repoRoot}
                   highlightRev={logHighlightRev}
                   canCompareWithWc={Boolean(activeWcPath && activeWcInfo)}
@@ -2317,6 +2595,13 @@ export default function App() {
                   dict={dict}
                   wcPath={activeWcPath}
                   initialRelPath={propsTarget}
+                  onPropsChanged={() => {
+                    void refreshWc(activeWcPath, false, includeAllFiles, {
+                      background: true,
+                      reason: "write",
+                      invalidate: { includeProps: true },
+                    });
+                  }}
                   onNotify={notify}
                   onError={handleError}
                 />
@@ -2326,7 +2611,12 @@ export default function App() {
                 <ShelvesView
                   dict={dict}
                   wcPath={activeWcPath}
-                  onChanged={() => void refreshWc(activeWcPath, false, includeAllFiles)}
+                  onChanged={() =>
+                    void refreshWc(activeWcPath, false, includeAllFiles, {
+                      reason: "write",
+                      invalidate: { includeProps: true, includeDiskStats: true },
+                    })
+                  }
                   onNotify={notify}
                   onError={handleError}
                 />

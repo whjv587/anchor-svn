@@ -235,11 +235,22 @@ export const api = {
   removeBookmarkGroup: (id: string) => invoke<AppConfig>("remove_bookmark_group", { id }),
 
   watchWorkingCopy: (path: string | null) => invoke<void>("watch_working_copy", { path }),
+  unwatchWorkingCopy: (path: string) => invoke<void>("unwatch_working_copy", { path }),
   cancelTask: (taskId: string) => invoke<boolean>("cancel_task", { taskId }),
 
-  wcInfo: (target: string, revision?: string | null, auth?: AuthOptions | null) =>
+  wcInfo: (
+    target: string,
+    revision?: string | null,
+    auth?: AuthOptions | null,
+    taskId?: string | null
+  ) =>
     withAuthRetry(auth, (resolvedAuth) =>
-      invoke<WcInfo>("svn_info", { target, revision: revision ?? null, auth: resolvedAuth })
+      invoke<WcInfo>("svn_info", {
+        target,
+        revision: revision ?? null,
+        auth: resolvedAuth,
+        taskId: taskId ?? null,
+      })
     ),
   wcDiskStats: (wcPath: string) => invoke<WcDiskStats>("svn_wc_disk_stats", { wcPath }),
 
@@ -248,7 +259,8 @@ export const api = {
     checkUpdates: boolean,
     includeUnversioned: boolean,
     includeAll: boolean,
-    auth?: AuthOptions | null
+    auth?: AuthOptions | null,
+    taskId?: string | null
   ) =>
     withAuthRetry(auth, (resolvedAuth) =>
       invoke<StatusEntry[]>("svn_status", {
@@ -257,6 +269,7 @@ export const api = {
         includeUnversioned,
         includeAll,
         auth: resolvedAuth,
+        taskId: taskId ?? null,
       })
     ),
 
@@ -413,7 +426,8 @@ export const api = {
     stopOnCopy?: boolean,
     useMergeHistory?: boolean,
     search?: string | null,
-    auth?: AuthOptions | null
+    auth?: AuthOptions | null,
+    taskId?: string | null
   ) =>
     withAuthRetry(auth, (resolvedAuth) =>
       invoke<LogEntry[]>("svn_log", {
@@ -425,6 +439,7 @@ export const api = {
         useMergeHistory: useMergeHistory ?? false,
         search: search ?? null,
         auth: resolvedAuth,
+        taskId: taskId ?? null,
       })
     ),
 

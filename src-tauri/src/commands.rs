@@ -172,18 +172,48 @@ pub fn remove_bookmark_group(
 }
 
 #[tauri::command]
-pub fn watch_working_copy(
+pub async fn watch_working_copy(
     app: AppHandle,
     state: State<'_, AppState>,
     path: Option<String>,
 ) -> Result<(), SvnError> {
-    let mut watcher = state.watcher.lock().unwrap_or_else(|e| e.into_inner());
-    match path {
-        Some(p) if Path::new(&p).is_dir() => {
-            let _ = watcher.watch(app, Path::new(&p));
-        }
-        _ => watcher.stop(),
+    let Some(p) = path else {
+        return Ok(());
+    };
+    let path_buf = std::path::PathBuf::from(&p);
+    if !path_buf.is_dir() {
+        return Ok(());
     }
+
+    // Fast path: already watched in LRU pool -> O(1) touch, zero OS watcher churn
+    {
+        let mut watcher = state.watcher.lock().unwrap_or_else(|e| e.into_inner());
+        if watcher.touch_if_watched(&path_buf) {
+            return Ok(());
+        }
+    }
+
+    // Cold path: register recursive OS watcher on a blocking worker thread outside the mutex
+    let app_clone = app.clone();
+    let pb_clone = path_buf.clone();
+    let created = tokio::task::spawn_blocking(move || {
+        crate::watcher::create_watcher(app_clone, pb_clone)
+    })
+    .await;
+
+    if let Ok(Ok(rec_watcher)) = created {
+        let mut watcher = state.watcher.lock().unwrap_or_else(|e| e.into_inner());
+        if !watcher.touch_if_watched(&path_buf) {
+            watcher.insert_watcher(path_buf, rec_watcher);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn unwatch_working_copy(state: State<'_, AppState>, path: String) -> Result<(), SvnError> {
+    let mut watcher = state.watcher.lock().unwrap_or_else(|e| e.into_inner());
+    watcher.unwatch(Path::new(&path));
     Ok(())
 }
 
@@ -208,10 +238,11 @@ pub async fn svn_info(
     target: String,
     revision: Option<String>,
     auth: Option<AuthOptions>,
+    task_id: Option<String>,
 ) -> Result<WcInfo, SvnError> {
     let client = state.client(&app)?;
     client
-        .info(&target, revision.as_deref(), auth.as_ref())
+        .info_with_task(&target, revision.as_deref(), auth.as_ref(), task_id)
         .await
 }
 
@@ -234,15 +265,17 @@ pub async fn svn_status(
     include_unversioned: bool,
     include_all: bool,
     auth: Option<AuthOptions>,
+    task_id: Option<String>,
 ) -> Result<Vec<StatusEntry>, SvnError> {
     let client = state.client(&app)?;
     client
-        .status(
+        .status_with_task(
             &wc_path,
             check_updates,
             include_unversioned,
             include_all,
             auth.as_ref(),
+            task_id,
         )
         .await
 }
@@ -470,10 +503,11 @@ pub async fn svn_log(
     use_merge_history: bool,
     search: Option<String>,
     auth: Option<AuthOptions>,
+    task_id: Option<String>,
 ) -> Result<Vec<LogEntry>, SvnError> {
     let client = state.client(&app)?;
     client
-        .log(
+        .log_with_task(
             &target,
             limit,
             start_rev.as_deref(),
@@ -482,6 +516,7 @@ pub async fn svn_log(
             use_merge_history,
             search.as_deref(),
             auth.as_ref(),
+            task_id,
         )
         .await
 }

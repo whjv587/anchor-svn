@@ -476,7 +476,7 @@ impl SvnRunner {
                 task_id: tid,
                 command: display_cmd,
                 stream: "done".to_string(),
-                line: "Cancelled".to_string(),
+                line: format!("Cancelled ({} ms)", duration_ms),
                 exit_code: None,
                 duration_ms: Some(duration_ms),
                 timestamp: Utc::now().to_rfc3339(),
@@ -488,7 +488,7 @@ impl SvnRunner {
         let success = status.map(|s| s.success()).unwrap_or(false);
 
         if !stream_stdout_activity && success && !stdout_bytes.is_empty() {
-            let summary = format!("Received {} bytes", stdout_bytes.len());
+            let summary = format!("OK ({} ms, {} bytes)", duration_ms, stdout_bytes.len());
             self.emit_activity(ActivityEvent {
                 task_id: tid.clone(),
                 command: display_cmd.clone(),

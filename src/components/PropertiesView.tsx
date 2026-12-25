@@ -4,12 +4,14 @@ import type { I18nDict } from "../i18n/zh";
 import type { PropertyItem } from "../types/svn";
 import { joinPath, splitForMiddleEllipsis } from "../lib/format";
 import { api } from "../lib/tauri";
+import { wcCache } from "../lib/wcCache";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
 interface PropertiesViewProps {
   dict: I18nDict;
   wcPath: string;
   initialRelPath?: string;
+  onPropsChanged?: () => void;
   onNotify: (msg: string, kind?: "success" | "info" | "warn" | "error") => void;
   onError: (err: unknown) => void;
 }
@@ -28,6 +30,7 @@ export function PropertiesView({
   dict,
   wcPath,
   initialRelPath = "",
+  onPropsChanged,
   onNotify,
   onError,
 }: PropertiesViewProps) {
@@ -43,13 +46,22 @@ export function PropertiesView({
 
   const fullTarget = () => (relPath.trim() ? joinPath(wcPath, relPath.trim()) : wcPath);
 
-  const load = async () => {
+  const load = async (force = false) => {
+    const cached = wcCache.getPropsCache(wcPath, relPath, recursive);
+    if (cached) {
+      setItems(cached.items);
+      if (!force && !cached.dirty && Date.now() - cached.updatedAt < 15_000) {
+        setLoading(false);
+        return;
+      }
+    }
     reqIdRef.current += 1;
     const reqId = reqIdRef.current;
     setLoading(true);
     try {
       const list = await api.proplist(fullTarget(), recursive);
       if (reqId !== reqIdRef.current) return;
+      wcCache.setPropsCache(wcPath, relPath, recursive, list);
       setItems(list);
     } catch (err) {
       if (reqId === reqIdRef.current) {
@@ -67,7 +79,7 @@ export function PropertiesView({
   }, [initialRelPath]);
 
   useEffect(() => {
-    void load();
+    void load(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wcPath, relPath, recursive]);
 
@@ -76,8 +88,10 @@ export function PropertiesView({
     setSaving(true);
     try {
       await api.propset(fullTarget(), propName.trim(), propValue);
+      wcCache.markWcDirty(wcPath, { includeProps: true });
       onNotify(`${propName.trim()} saved`, "success");
-      await load();
+      onPropsChanged?.();
+      await load(true);
     } catch (err) {
       onError(err);
     } finally {
@@ -91,8 +105,10 @@ export function PropertiesView({
     setDeletingKey(key);
     try {
       await api.propdel(target, name);
+      wcCache.markWcDirty(wcPath, { includeProps: true });
       onNotify(`${name} deleted`, "info");
-      await load();
+      onPropsChanged?.();
+      await load(true);
     } catch (err) {
       onError(err);
     } finally {
@@ -115,7 +131,7 @@ export function PropertiesView({
             <input type="checkbox" checked={recursive} disabled={loading} onChange={(e) => setRecursive(e.target.checked)} />
             {dict.props.recursive}
           </label>
-          <button className="btn sm" onClick={() => void load()} disabled={loading}>
+          <button className="btn sm" onClick={() => void load(true)} disabled={loading}>
             <RefreshCw size={12} className={loading ? "spin" : ""} />
             <span>{dict.common.refresh}</span>
           </button>

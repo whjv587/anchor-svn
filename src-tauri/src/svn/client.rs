@@ -97,6 +97,16 @@ impl SvnClient {
         revision: Option<&str>,
         auth: Option<&AuthOptions>,
     ) -> Result<WcInfo, SvnError> {
+        self.info_with_task(target, revision, auth, None).await
+    }
+
+    pub async fn info_with_task(
+        &self,
+        target: &str,
+        revision: Option<&str>,
+        auth: Option<&AuthOptions>,
+        task_id: Option<String>,
+    ) -> Result<WcInfo, SvnError> {
         let mut args = vec!["info".to_string(), "--xml".to_string()];
         if let Some(rev) = revision {
             let r = rev.trim();
@@ -107,7 +117,7 @@ impl SvnClient {
         }
         args.push(target.to_string());
 
-        let (xml, _) = self.runner.run_text(args, auth, None, None, false).await?;
+        let (xml, _) = self.runner.run_text(args, auth, None, task_id, false).await?;
         let mut entries = parse_info_xml(&xml)?;
         entries.pop().ok_or_else(|| SvnError::ParseError {
             message: format!("No info entry returned for '{}'", target),
@@ -162,6 +172,26 @@ impl SvnClient {
         include_all: bool,
         auth: Option<&AuthOptions>,
     ) -> Result<Vec<StatusEntry>, SvnError> {
+        self.status_with_task(
+            wc_path,
+            check_updates,
+            include_unversioned,
+            include_all,
+            auth,
+            None,
+        )
+        .await
+    }
+
+    pub async fn status_with_task(
+        &self,
+        wc_path: &str,
+        check_updates: bool,
+        include_unversioned: bool,
+        include_all: bool,
+        auth: Option<&AuthOptions>,
+        task_id: Option<String>,
+    ) -> Result<Vec<StatusEntry>, SvnError> {
         let mut args = vec!["status".to_string(), "--xml".to_string()];
         if check_updates {
             args.push("-u".to_string());
@@ -174,7 +204,7 @@ impl SvnClient {
         }
         args.push(wc_path.to_string());
 
-        let (xml, _) = self.runner.run_text(args, auth, None, None, false).await?;
+        let (xml, _) = self.runner.run_text(args, auth, None, task_id, false).await?;
         parse_status_xml(&xml, Path::new(wc_path))
     }
 
@@ -880,6 +910,32 @@ impl SvnClient {
         search: Option<&str>,
         auth: Option<&AuthOptions>,
     ) -> Result<Vec<LogEntry>, SvnError> {
+        self.log_with_task(
+            target,
+            limit,
+            start_rev,
+            end_rev,
+            stop_on_copy,
+            use_merge_history,
+            search,
+            auth,
+            None,
+        )
+        .await
+    }
+
+    pub async fn log_with_task(
+        &self,
+        target: &str,
+        limit: u32,
+        start_rev: Option<&str>,
+        end_rev: Option<&str>,
+        stop_on_copy: bool,
+        use_merge_history: bool,
+        search: Option<&str>,
+        auth: Option<&AuthOptions>,
+        task_id: Option<String>,
+    ) -> Result<Vec<LogEntry>, SvnError> {
         let mut args = vec![
             "log".to_string(),
             "-v".to_string(),
@@ -908,7 +964,7 @@ impl SvnClient {
         }
         args.push(target.to_string());
 
-        let (xml, _) = self.runner.run_text(args, auth, None, None, false).await?;
+        let (xml, _) = self.runner.run_text(args, auth, None, task_id, false).await?;
         parse_log_xml(&xml)
     }
 

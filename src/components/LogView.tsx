@@ -12,13 +12,15 @@ import {
 import type { I18nDict } from "../i18n/zh";
 import type { DiffResult, LogEntry, LogPath } from "../types/svn";
 import { formatShortDate, splitForMiddleEllipsis, statusCssClass } from "../lib/format";
-import { api } from "../lib/tauri";
+import { api, parseStructuredError } from "../lib/tauri";
+import { wcCache } from "../lib/wcCache";
 import { DiffViewer } from "./DiffViewer";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
 interface LogViewProps {
   dict: I18nDict;
   target: string; // wcPath or URL
+  wcPath?: string | null;
   repoRoot?: string | null;
   highlightRev?: number | null;
   canCompareWithWc?: boolean;
@@ -49,6 +51,7 @@ function actionClass(action: string): string {
 export function LogView({
   dict,
   target,
+  wcPath,
   repoRoot,
   highlightRev,
   canCompareWithWc,
@@ -76,12 +79,48 @@ export function LogView({
   const [focusedDiffTarget, setFocusedDiffTarget] = useState<string | null>(null);
   const resolvedRootRef = useRef<{ target: string; root: string } | null>(null);
   const logReqIdRef = useRef(0);
+  const logTaskIdRef = useRef<string | null>(null);
   const diffReqIdRef = useRef(0);
+
+  const cancelInFlightLog = () => {
+    if (logTaskIdRef.current) {
+      const tid = logTaskIdRef.current;
+      logTaskIdRef.current = null;
+      void api.cancelTask(tid).catch(() => {});
+    }
+  };
+
+  const applyLogItems = (items: LogEntry[]) => {
+    setLogs(items);
+    if (highlightRev) {
+      const hit = items.find((i) => i.revision === highlightRev);
+      if (hit) {
+        setFocusedEntry(hit);
+        setSelectedRevs([hit.revision]);
+        return;
+      }
+    }
+    if (items.length > 0) {
+      setFocusedEntry((prev) => {
+        const kept = prev ? items.find((i) => i.revision === prev.revision) : null;
+        const next = kept ?? items[0];
+        setSelectedRevs([next.revision]);
+        return next;
+      });
+    } else {
+      setFocusedEntry(null);
+      setSelectedRevs([]);
+    }
+  };
 
   const loadLogs = async (lim = limit, searchText = search, isLoadMore = false) => {
     if (!target) return;
+    cancelInFlightLog();
     logReqIdRef.current += 1;
     const reqId = logReqIdRef.current;
+    const taskId = crypto.randomUUID();
+    logTaskIdRef.current = taskId;
+    const cacheKey = wcCache.buildLogKey(target, stopOnCopy, mergeHistory, searchText);
     setLoading(true);
     setLoadingMore(isLoadMore);
     try {
@@ -92,34 +131,23 @@ export function LogView({
         null,
         stopOnCopy,
         mergeHistory,
-        searchText.trim() || null
+        searchText.trim() || null,
+        null,
+        taskId
       );
       if (reqId !== logReqIdRef.current) return;
-      setLogs(items);
-      if (highlightRev) {
-        const hit = items.find((i) => i.revision === highlightRev);
-        if (hit) {
-          setFocusedEntry(hit);
-          setSelectedRevs([hit.revision]);
-          return;
-        }
-      }
-      if (items.length > 0) {
-        setFocusedEntry((prev) => {
-          const kept = prev ? items.find((i) => i.revision === prev.revision) : null;
-          const next = kept ?? items[0];
-          setSelectedRevs([next.revision]);
-          return next;
-        });
-      } else {
-        setFocusedEntry(null);
-        setSelectedRevs([]);
-      }
+      wcCache.setLogCache(cacheKey, items, lim, wcPath ?? null);
+      applyLogItems(items);
     } catch (err) {
       if (reqId === logReqIdRef.current) {
-        onError(err);
+        if (parseStructuredError(err)?.kind !== "Cancelled") {
+          onError(err);
+        }
       }
     } finally {
+      if (logTaskIdRef.current === taskId) {
+        logTaskIdRef.current = null;
+      }
       if (reqId === logReqIdRef.current) {
         setLoading(false);
         setLoadingMore(false);
@@ -128,16 +156,33 @@ export function LogView({
   };
 
   useEffect(() => {
-    setLogs([]);
-    setFocusedEntry(null);
-    setSelectedRevs([]);
     setDiff(null);
     setFocusedDiffTarget(null);
     resolvedRootRef.current = null;
+    return () => {
+      cancelInFlightLog();
+    };
   }, [target]);
 
   useEffect(() => {
-    void loadLogs(limit, search, false);
+    if (!target) return;
+    const cacheKey = wcCache.buildLogKey(target, stopOnCopy, mergeHistory, search);
+    const cached = wcCache.getLogCache(cacheKey);
+    if (cached && cached.entries.length > 0) {
+      applyLogItems(cached.entries);
+      // SWR: if fresh and clean (within 15s), skip redundant server round-trip
+      const age = Date.now() - cached.updatedAt;
+      if (!cached.dirty && age < 15_000 && cached.limit >= limit) {
+        setLoading(false);
+        return;
+      }
+      void loadLogs(Math.max(limit, cached.limit), search, false);
+    } else {
+      setLogs([]);
+      setFocusedEntry(null);
+      setSelectedRevs([]);
+      void loadLogs(limit, search, false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, stopOnCopy, mergeHistory, highlightRev]);
 

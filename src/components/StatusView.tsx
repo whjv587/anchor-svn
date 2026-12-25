@@ -31,6 +31,7 @@ interface StatusViewProps {
   dict: I18nDict;
   entries: StatusEntry[];
   loading: boolean;
+  hasCachedData?: boolean;
   includeAll: boolean;
   onToggleIncludeAll: () => void;
   selectedPaths: Set<string>;
@@ -188,6 +189,7 @@ export function StatusView({
   dict,
   entries,
   loading,
+  hasCachedData,
   includeAll,
   onToggleIncludeAll,
   selectedPaths,
@@ -558,14 +560,14 @@ export function StatusView({
             />
           </div>
         </div>
-        {loading && entries.length > 0 && <IndeterminateBar subtle className="overlay-bar" />}
+        {loading && (hasCachedData || entries.length > 0) && <IndeterminateBar subtle className="overlay-bar" />}
       </div>
 
       <div className="split-h">
         {/* Left: Status Table or Tree */}
         <div style={{ width: `${splitPct}%`, display: "flex", flexDirection: "column", minWidth: 260, overflow: "hidden", borderRight: "1px solid var(--border-subtle)" }}>
           <div className="list-scroll">
-            {loading && entries.length === 0 ? (
+            {loading && !hasCachedData && entries.length === 0 ? (
               <ViewSkeleton variant="table" label={dict.loading.refreshing} rows={8} />
             ) : filtered.length === 0 ? (
               <div className="empty-state">
