@@ -4,7 +4,8 @@ import type { I18nDict } from "../../i18n/zh";
 import type { CompareRevisionResult, LogEntry } from "../../types/svn";
 import { formatShortDate, joinPath, splitForMiddleEllipsis } from "../../lib/format";
 import { api } from "../../lib/tauri";
-import { DiffViewer, type DiffCompareContext } from "../DiffViewer";
+import { openDiffSideInExternalApp } from "../../lib/openDiffFile";
+import { DiffViewer, type DiffCompareContext, type DiffSideOpenConfig } from "../DiffViewer";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "../LoadingUI";
 
 interface CompareRevisionModalProps {
@@ -13,6 +14,10 @@ interface CompareRevisionModalProps {
   relPath: string;
   repoTargetUrl?: string | null;
   initialRevision?: string | null;
+  showFullFile: boolean;
+  onToggleShowFullFile: () => void;
+  platform: string;
+  externalEditor?: string | null;
   onError: (err: unknown) => void;
   onClose: () => void;
 }
@@ -32,6 +37,10 @@ export function CompareRevisionModal({
   relPath,
   repoTargetUrl,
   initialRevision,
+  showFullFile,
+  onToggleShowFullFile,
+  platform,
+  externalEditor,
   onError,
   onClose,
 }: CompareRevisionModalProps) {
@@ -60,7 +69,7 @@ export function CompareRevisionModal({
     [relPath]
   );
 
-  const runCompare = async (rev: string, ws = ignoreWs) => {
+  const runCompare = async (rev: string, ws = ignoreWs, full = showFullFile) => {
     const trimmed = rev.trim();
     if (!trimmed) return;
     compareReqIdRef.current += 1;
@@ -76,7 +85,8 @@ export function CompareRevisionModal({
         relPath,
         trimmed,
         repoTargetUrl ?? null,
-        ws
+        ws,
+        full
       );
       if (reqId !== compareReqIdRef.current) return;
       setResult(res);
@@ -110,7 +120,6 @@ export function CompareRevisionModal({
     } catch (err) {
       if (reqId !== historyReqIdRef.current) return;
       setHistoryLogs([]);
-      // Do not pop toast if file is unversioned or has no log; show subtle inline message
       const msg =
         typeof err === "object" && err && "kind" in err && (err as { kind?: string }).kind === "Cancelled"
           ? null
@@ -126,7 +135,7 @@ export function CompareRevisionModal({
   useEffect(() => {
     void loadHistory();
     if (initialRevision && initialRevision.trim()) {
-      void runCompare(initialRevision, false);
+      void runCompare(initialRevision, false, showFullFile);
     } else {
       setTimeout(() => {
         revInputRef.current?.focus();
@@ -148,6 +157,51 @@ export function CompareRevisionModal({
       note: result.note,
     };
   }, [result]);
+
+  const openSideConfig: DiffSideOpenConfig | null = useMemo(() => {
+    if (!result) return null;
+    const leftAvailable =
+      result.status !== "missing_in_revision" && result.status !== "unversioned";
+    const rightAvailable = result.status !== "missing_in_wc";
+    return {
+      leftLabel: result.leftLabel,
+      rightLabel: dict.diff.workingCopyLabel,
+      leftAvailable,
+      rightAvailable,
+      leftReadOnly: true,
+      rightReadOnly: false,
+      externalEditor,
+      onOpenSide: async (side, mode) => {
+        try {
+          if (side === "left") {
+            await openDiffSideInExternalApp(
+              {
+                wcPath,
+                target: repoTargetUrl?.trim() || joinPath(wcPath, relPath),
+                relPath,
+                revision: result.revision,
+              },
+              mode,
+              { platform, pickerTitle: dict.diff.openWithPickerTitle }
+            );
+          } else {
+            await openDiffSideInExternalApp(
+              {
+                wcPath,
+                target: joinPath(wcPath, relPath),
+                relPath,
+                revision: null,
+              },
+              mode,
+              { platform, pickerTitle: dict.diff.openWithPickerTitle }
+            );
+          }
+        } catch (err) {
+          onError(err);
+        }
+      },
+    };
+  }, [result, wcPath, relPath, repoTargetUrl, platform, externalEditor, dict.diff, onError]);
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -191,14 +245,14 @@ export function CompareRevisionModal({
               onChange={(e) => setRevInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !comparing && revInput.trim()) {
-                  void runCompare(revInput, ignoreWs);
+                  void runCompare(revInput, ignoreWs, showFullFile);
                 }
               }}
             />
             <button
               className="btn sm primary"
               disabled={comparing || !revInput.trim()}
-              onClick={() => void runCompare(revInput, ignoreWs)}
+              onClick={() => void runCompare(revInput, ignoreWs, showFullFile)}
             >
               {comparing ? <Spinner size={12} /> : <GitCompare size={12} />}
               <span>{comparing ? dict.compare.comparing : dict.compare.runBtn}</span>
@@ -211,7 +265,7 @@ export function CompareRevisionModal({
                 key={preset}
                 className={`chip mono ${activeRev === preset ? "active" : ""}`}
                 disabled={comparing}
-                onClick={() => void runCompare(preset, ignoreWs)}
+                onClick={() => void runCompare(preset, ignoreWs, showFullFile)}
               >
                 {preset}
               </button>
@@ -258,7 +312,9 @@ export function CompareRevisionModal({
                         key={entry.revision}
                         type="button"
                         className={`compare-history-item ${isSelected ? "active" : ""}`}
-                        onClick={() => void runCompare(String(entry.revision), ignoreWs)}
+                        onClick={() =>
+                          void runCompare(String(entry.revision), ignoreWs, showFullFile)
+                        }
                         title={`${revTag} · ${entry.author} · ${formatShortDate(entry.date)}\n${entry.message}`}
                       >
                         <div className="compare-history-item-top">
@@ -292,13 +348,22 @@ export function CompareRevisionModal({
                 imageDiff={result?.imageDiff ?? null}
                 loading={comparing}
                 ignoreWhitespace={ignoreWs}
+                showFullFile={showFullFile}
                 compareContext={compareContext}
+                openSideConfig={openSideConfig}
                 emptyLabel={dict.compare.selectPrompt}
                 onToggleIgnoreWhitespace={() => {
                   const next = !ignoreWs;
                   setIgnoreWs(next);
                   if (activeRev) {
-                    void runCompare(activeRev, next);
+                    void runCompare(activeRev, next, showFullFile);
+                  }
+                }}
+                onToggleShowFullFile={() => {
+                  const next = !showFullFile;
+                  onToggleShowFullFile();
+                  if (activeRev) {
+                    void runCompare(activeRev, ignoreWs, next);
                   }
                 }}
               />

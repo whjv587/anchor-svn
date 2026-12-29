@@ -305,6 +305,15 @@ export function SettingsModal({ dict, settings, svnVersion, onSave, onClose }: S
             </select>
           </div>
 
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={Boolean(draft.diffShowFullFile)}
+              onChange={(e) => setDraft({ ...draft, diffShowFullFile: e.target.checked })}
+            />
+            {dict.modals.settings.diffShowFullFile}
+          </label>
+
           <div className="form-field">
             <label className="form-label">{dict.modals.settings.externalEditor}</label>
             <input

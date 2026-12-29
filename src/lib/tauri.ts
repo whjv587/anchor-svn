@@ -361,6 +361,7 @@ export const api = {
     wcPath: string,
     paths: string[],
     ignoreWhitespace: boolean,
+    fullContext = false,
     auth?: AuthOptions | null
   ) =>
     withAuthRetry(auth, (resolvedAuth) =>
@@ -368,6 +369,7 @@ export const api = {
         wcPath,
         paths,
         ignoreWhitespace,
+        fullContext,
         auth: resolvedAuth,
       })
     ),
@@ -378,6 +380,7 @@ export const api = {
     rev2?: string | null,
     changeRev?: number | null,
     ignoreWhitespace?: boolean,
+    fullContext = false,
     auth?: AuthOptions | null
   ) =>
     withAuthRetry(auth, (resolvedAuth) =>
@@ -387,6 +390,7 @@ export const api = {
         rev2: rev2 ?? null,
         changeRev: changeRev ?? null,
         ignoreWhitespace: ignoreWhitespace ?? false,
+        fullContext,
         auth: resolvedAuth,
       })
     ),
@@ -406,6 +410,7 @@ export const api = {
     revision: string,
     repoTargetUrl?: string | null,
     ignoreWhitespace?: boolean,
+    fullContext = false,
     auth?: AuthOptions | null
   ) =>
     withAuthRetry(auth, (resolvedAuth) =>
@@ -415,6 +420,24 @@ export const api = {
         revision,
         repoTargetUrl: repoTargetUrl ?? null,
         ignoreWhitespace: ignoreWhitespace ?? false,
+        fullContext,
+        auth: resolvedAuth,
+      })
+    ),
+
+  materializeFile: (
+    wcPath: string | null | undefined,
+    target: string,
+    relPath: string,
+    revision?: string | null,
+    auth?: AuthOptions | null
+  ) =>
+    withAuthRetry(auth, (resolvedAuth) =>
+      invoke<string>("svn_materialize_file", {
+        wcPath: wcPath ?? null,
+        target,
+        relPath,
+        revision: revision ?? null,
         auth: resolvedAuth,
       })
     ),
@@ -650,6 +673,8 @@ export const api = {
   revealInFileManager: (path: string) => invoke<void>("reveal_in_file_manager", { path }),
   openInTerminal: (path: string) => invoke<void>("open_in_terminal", { path }),
   openInExternalEditor: (path: string) => invoke<void>("open_in_external_editor", { path }),
+  openFileWithMode: (path: string, mode: "editor" | "default" | "open_with" | "reveal", appPath?: string | null) =>
+    invoke<void>("open_file_with_mode", { path, mode, appPath: appPath ?? null }),
 };
 
 export function parseStructuredError(err: unknown): StructuredSvnError | null {

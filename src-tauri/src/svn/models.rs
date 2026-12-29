@@ -401,6 +401,8 @@ pub struct AppSettings {
     pub default_store_pristine: Option<bool>,
     pub default_compatible_version: Option<String>,
     pub external_editor: Option<String>,
+    #[serde(default)]
+    pub diff_show_full_file: bool,
 }
 
 impl Default for AppSettings {
@@ -412,6 +414,7 @@ impl Default for AppSettings {
             default_store_pristine: None,
             default_compatible_version: Some("1.15".to_string()),
             external_editor: None,
+            diff_show_full_file: false,
         }
     }
 }

@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  AppWindow,
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
   CheckCircle2,
+  ChevronDown,
   Columns2,
+  ExternalLink,
+  FileCode2,
   FileWarning,
+  FolderOpen,
   GitCompare,
   Info,
   Rows3,
@@ -16,13 +21,15 @@ import type { I18nDict } from "../i18n/zh";
 import { fmt } from "../i18n";
 import type {
   CompareRevisionStatus,
+  DiffFile,
   DiffHunk,
   DiffLine,
   DiffResult,
+  ExternalOpenMode,
   ImageDiffData,
 } from "../types/svn";
 import { formatBytes } from "../lib/format";
-import { IndeterminateBar, ViewSkeleton } from "./LoadingUI";
+import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
 export interface DiffCompareContext {
   leftLabel: string;
@@ -34,6 +41,22 @@ export interface DiffCompareContext {
   note?: string | null;
 }
 
+export interface DiffSideOpenConfig {
+  leftLabel?: string;
+  rightLabel?: string;
+  leftAvailable?: boolean;
+  rightAvailable?: boolean;
+  leftReadOnly?: boolean;
+  rightReadOnly?: boolean;
+  canOpenFileSide?: (side: "left" | "right", file: DiffFile) => boolean;
+  onOpenSide: (
+    side: "left" | "right",
+    mode: ExternalOpenMode,
+    file?: DiffFile | null
+  ) => Promise<void>;
+  externalEditor?: string | null;
+}
+
 interface DiffViewerProps {
   dict: I18nDict;
   diff: DiffResult | null;
@@ -41,12 +64,15 @@ interface DiffViewerProps {
   loading?: boolean;
   ignoreWhitespace: boolean;
   onToggleIgnoreWhitespace?: () => void;
+  showFullFile?: boolean;
+  onToggleShowFullFile?: () => void;
   pristineOnDemand?: boolean;
   emptyLabel?: string;
   compareContext?: DiffCompareContext | null;
   onCompareWithRevision?: () => void;
   isConflicted?: boolean;
   onResolveConflict?: () => void;
+  openSideConfig?: DiffSideOpenConfig | null;
 }
 
 interface SidePair {
@@ -166,7 +192,6 @@ function buildNavigationIndex(diff: DiffResult | null): DiffNavigationIndex {
       }
 
       // 2. Assign matching change-block IDs for Side-by-Side pairs
-      // Contiguous add/delete runs align 1-to-1 with pairHunkLines runs.
       const sideBlockIds = new Array<number>(pairs.length).fill(-1);
       let sideBlockCursor = hunkBaseBlockId;
       let inSideRun = false;
@@ -188,7 +213,7 @@ function buildNavigationIndex(diff: DiffResult | null): DiffNavigationIndex {
         }
       }
 
-      // 3. Detect conflict marker blocks in Unified lines (looking at non-deleted/working lines)
+      // 3. Detect conflict marker blocks in Unified lines
       const unifiedConflictIds = new Array<number>(lines.length).fill(-1);
       const unifiedIsMarker = new Array<boolean>(lines.length).fill(false);
       let activeConflictId = -1;
@@ -196,7 +221,6 @@ function buildNavigationIndex(diff: DiffResult | null): DiffNavigationIndex {
 
       for (let i = 0; i < lines.length; i += 1) {
         const line = lines[i];
-        // Ignore deleted lines from base when scanning working-copy conflict markers
         if (line.kind === "delete") {
           if (activeConflictId !== -1) {
             unifiedConflictIds[i] = activeConflictId;
@@ -225,7 +249,7 @@ function buildNavigationIndex(diff: DiffResult | null): DiffNavigationIndex {
         }
       }
 
-      // 4. Mirror conflict marker detection on Side-by-Side pairs (right side represents working copy)
+      // 4. Mirror conflict marker detection on Side-by-Side pairs
       const sideConflictIds = new Array<number>(pairs.length).fill(-1);
       const sideIsMarker = new Array<boolean>(pairs.length).fill(false);
       let sideConflictCursor = hunkBaseConflictId;
@@ -304,6 +328,134 @@ function isTopmostInteractiveSurface(el: HTMLElement | null): boolean {
   return topmost.contains(el);
 }
 
+interface SideOpenSplitButtonProps {
+  dict: I18nDict;
+  side: "left" | "right";
+  menuKey: string;
+  openMenuKey: string | null;
+  setOpenMenuKey: (key: string | null) => void;
+  available: boolean;
+  readOnlyHint?: boolean;
+  busy: boolean;
+  externalEditor?: string | null;
+  onTrigger: (mode: ExternalOpenMode) => void;
+}
+
+function SideOpenSplitButton({
+  dict,
+  side,
+  menuKey,
+  openMenuKey,
+  setOpenMenuKey,
+  available,
+  readOnlyHint,
+  busy,
+  externalEditor,
+  onTrigger,
+}: SideOpenSplitButtonProps) {
+  const isOpen = openMenuKey === menuKey;
+  const editorName = externalEditor?.trim() || "";
+  const primaryTitle = !available
+    ? dict.diff.openUnavailable
+    : side === "left"
+    ? dict.diff.openLeftTitle
+    : dict.diff.openRightTitle;
+
+  return (
+    <div
+      className="diff-open-wrap"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className={`diff-open-split ${!available ? "disabled" : ""}`}>
+        <button
+          type="button"
+          className="diff-open-main"
+          disabled={!available || busy}
+          title={primaryTitle}
+          onClick={() => {
+            setOpenMenuKey(null);
+            onTrigger("editor");
+          }}
+        >
+          {busy ? <Spinner size={11} /> : <ExternalLink size={11} />}
+          <span>{dict.diff.openInApp}</span>
+        </button>
+        <button
+          type="button"
+          className={`diff-open-caret ${isOpen ? "active" : ""}`}
+          disabled={!available || busy}
+          title={available ? dict.diff.openMenuMore : dict.diff.openUnavailable}
+          onClick={() => setOpenMenuKey(isOpen ? null : menuKey)}
+        >
+          <ChevronDown size={11} />
+        </button>
+      </div>
+
+      {isOpen && available && (
+        <div
+          className={`diff-open-menu ${side === "right" ? "align-right" : "align-left"}`}
+          role="menu"
+        >
+          {editorName && (
+            <button
+              type="button"
+              className="diff-open-menu-item"
+              role="menuitem"
+              onClick={() => {
+                setOpenMenuKey(null);
+                onTrigger("editor");
+              }}
+            >
+              <FileCode2 size={12} />
+              <span>{`${dict.diff.openExternalEditor} (${editorName})`}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="diff-open-menu-item"
+            role="menuitem"
+            onClick={() => {
+              setOpenMenuKey(null);
+              onTrigger("default");
+            }}
+          >
+            <ExternalLink size={12} />
+            <span>{dict.diff.openDefaultApp}</span>
+          </button>
+          <button
+            type="button"
+            className="diff-open-menu-item"
+            role="menuitem"
+            onClick={() => {
+              setOpenMenuKey(null);
+              onTrigger("open_with");
+            }}
+          >
+            <AppWindow size={12} />
+            <span>{dict.diff.openWithApp}</span>
+          </button>
+          <div className="diff-open-menu-sep" />
+          <button
+            type="button"
+            className="diff-open-menu-item"
+            role="menuitem"
+            onClick={() => {
+              setOpenMenuKey(null);
+              onTrigger("reveal");
+            }}
+          >
+            <FolderOpen size={12} />
+            <span>{dict.diff.openRevealFile}</span>
+          </button>
+          {readOnlyHint && (
+            <div className="diff-open-menu-note">{dict.diff.openReadOnlyHint}</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function DiffViewer({
   dict,
   diff,
@@ -311,12 +463,15 @@ export function DiffViewer({
   loading,
   ignoreWhitespace,
   onToggleIgnoreWhitespace,
+  showFullFile = false,
+  onToggleShowFullFile,
   pristineOnDemand,
   emptyLabel,
   compareContext,
   onCompareWithRevision,
   isConflicted,
   onResolveConflict,
+  openSideConfig,
 }: DiffViewerProps) {
   const [viewMode, setViewMode] = useState<"side" | "unified">("side");
   const containerRef = useRef<HTMLDivElement>(null);
@@ -327,18 +482,57 @@ export function DiffViewer({
   const [activeConflictIdx, setActiveConflictIdx] = useState<number>(-1);
   const [pulseKey, setPulseKey] = useState<number>(0);
 
+  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
+  const [openingKey, setOpeningKey] = useState<string | null>(null);
+
+  // Close open-with dropdown on outside click or Escape
+  useEffect(() => {
+    if (!openMenuKey) return;
+    const onDocClick = () => setOpenMenuKey(null);
+    const onDocKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenuKey(null);
+    };
+    window.addEventListener("click", onDocClick);
+    window.addEventListener("keydown", onDocKey);
+    return () => {
+      window.removeEventListener("click", onDocClick);
+      window.removeEventListener("keydown", onDocKey);
+    };
+  }, [openMenuKey]);
+
   // Reset active navigation indices whenever diff payload changes
   useEffect(() => {
     setActiveDiffIdx(navIndex.totalDiffBlocks > 0 ? 0 : -1);
     setActiveConflictIdx(navIndex.totalConflictBlocks > 0 ? 0 : -1);
+    setOpenMenuKey(null);
   }, [diff, navIndex.totalDiffBlocks, navIndex.totalConflictBlocks]);
 
-  const leftSideDisplay = compareContext ? compareContext.leftLabel : dict.diff.oldSide;
+  const leftSideDisplay = compareContext
+    ? compareContext.leftLabel
+    : openSideConfig?.leftLabel || dict.diff.oldSide;
   const rightSideDisplay = compareContext
     ? compareContext.rightLabel === "WORKING"
       ? dict.diff.workingCopyLabel
       : compareContext.rightLabel
-    : dict.diff.newSide;
+    : openSideConfig?.rightLabel || dict.diff.newSide;
+
+  const triggerOpenSide = useCallback(
+    async (
+      key: string,
+      side: "left" | "right",
+      mode: ExternalOpenMode,
+      file?: DiffFile | null
+    ) => {
+      if (!openSideConfig || openingKey) return;
+      setOpeningKey(key);
+      try {
+        await openSideConfig.onOpenSide(side, mode, file ?? null);
+      } finally {
+        setOpeningKey((cur) => (cur === key ? null : cur));
+      }
+    },
+    [openSideConfig, openingKey]
+  );
 
   const totals = useMemo(() => {
     if (!diff) return { add: 0, del: 0, hunks: 0 };
@@ -577,6 +771,20 @@ export function DiffViewer({
             </button>
           )}
 
+          {onToggleShowFullFile && (
+            <label
+              className={`diff-toolbar-check ${showFullFile ? "active" : ""}`}
+              title={dict.diff.fullFileHint}
+            >
+              <input
+                type="checkbox"
+                checked={showFullFile}
+                onChange={onToggleShowFullFile}
+              />
+              <span>{dict.diff.fullFile}</span>
+            </label>
+          )}
+
           {onCompareWithRevision && (
             <button className="btn sm" onClick={onCompareWithRevision}>
               <GitCompare size={12} />
@@ -695,14 +903,42 @@ export function DiffViewer({
             {compareContext.oldBytes != null && (
               <span className="diff-compare-size mono">{formatBytes(compareContext.oldBytes)}</span>
             )}
+            {openSideConfig && (
+              <SideOpenSplitButton
+                dict={dict}
+                side="left"
+                menuKey="banner-left"
+                openMenuKey={openMenuKey}
+                setOpenMenuKey={setOpenMenuKey}
+                available={openSideConfig.leftAvailable ?? true}
+                readOnlyHint={openSideConfig.leftReadOnly ?? true}
+                busy={openingKey === "banner-left"}
+                externalEditor={openSideConfig.externalEditor}
+                onTrigger={(mode) => void triggerOpenSide("banner-left", "left", mode, null)}
+              />
+            )}
           </div>
           <ArrowLeftRight size={13} className="diff-compare-arrow" />
           <div className="diff-compare-side right">
-            <span className="diff-compare-tag">{dict.diff.rightPrefix}</span>
-            <strong>{rightSideDisplay}</strong>
+            {openSideConfig && (
+              <SideOpenSplitButton
+                dict={dict}
+                side="right"
+                menuKey="banner-right"
+                openMenuKey={openMenuKey}
+                setOpenMenuKey={setOpenMenuKey}
+                available={openSideConfig.rightAvailable ?? true}
+                readOnlyHint={openSideConfig.rightReadOnly ?? false}
+                busy={openingKey === "banner-right"}
+                externalEditor={openSideConfig.externalEditor}
+                onTrigger={(mode) => void triggerOpenSide("banner-right", "right", mode, null)}
+              />
+            )}
             {compareContext.newBytes != null && (
               <span className="diff-compare-size mono">{formatBytes(compareContext.newBytes)}</span>
             )}
+            <strong>{rightSideDisplay}</strong>
+            <span className="diff-compare-tag">{dict.diff.rightPrefix}</span>
           </div>
         </div>
       )}
@@ -770,10 +1006,26 @@ export function DiffViewer({
             <div className="image-diff-grid">
               <div className="image-diff-card">
                 <header>
-                  <strong>{compareContext ? `${dict.diff.leftPrefix}: ${leftSideDisplay}` : dict.diff.oldImage}</strong>
-                  <span className="mono" style={{ color: "var(--text-tertiary)" }}>
-                    {imageDiff.oldBytes != null ? formatBytes(imageDiff.oldBytes) : "—"}
-                  </span>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    <strong>{compareContext ? `${dict.diff.leftPrefix}: ${leftSideDisplay}` : dict.diff.oldImage}</strong>
+                    <span className="mono" style={{ color: "var(--text-tertiary)" }}>
+                      {imageDiff.oldBytes != null ? formatBytes(imageDiff.oldBytes) : "—"}
+                    </span>
+                  </div>
+                  {openSideConfig && !compareContext && (
+                    <SideOpenSplitButton
+                      dict={dict}
+                      side="left"
+                      menuKey="img-left"
+                      openMenuKey={openMenuKey}
+                      setOpenMenuKey={setOpenMenuKey}
+                      available={(openSideConfig.leftAvailable ?? true) && imageDiff.oldBytes != null}
+                      readOnlyHint={openSideConfig.leftReadOnly ?? true}
+                      busy={openingKey === "img-left"}
+                      externalEditor={openSideConfig.externalEditor}
+                      onTrigger={(mode) => void triggerOpenSide("img-left", "left", mode, null)}
+                    />
+                  )}
                 </header>
                 <div className="image-diff-stage">
                   {imageDiff.tooLarge ? (
@@ -788,10 +1040,26 @@ export function DiffViewer({
 
               <div className="image-diff-card">
                 <header>
-                  <strong>{compareContext ? `${dict.diff.rightPrefix}: ${rightSideDisplay}` : dict.diff.newImage}</strong>
-                  <span className="mono" style={{ color: "var(--text-tertiary)" }}>
-                    {imageDiff.newBytes != null ? formatBytes(imageDiff.newBytes) : "—"}
-                  </span>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    <strong>{compareContext ? `${dict.diff.rightPrefix}: ${rightSideDisplay}` : dict.diff.newImage}</strong>
+                    <span className="mono" style={{ color: "var(--text-tertiary)" }}>
+                      {imageDiff.newBytes != null ? formatBytes(imageDiff.newBytes) : "—"}
+                    </span>
+                  </div>
+                  {openSideConfig && !compareContext && (
+                    <SideOpenSplitButton
+                      dict={dict}
+                      side="right"
+                      menuKey="img-right"
+                      openMenuKey={openMenuKey}
+                      setOpenMenuKey={setOpenMenuKey}
+                      available={(openSideConfig.rightAvailable ?? true) && imageDiff.newBytes != null}
+                      readOnlyHint={openSideConfig.rightReadOnly ?? false}
+                      busy={openingKey === "img-right"}
+                      externalEditor={openSideConfig.externalEditor}
+                      onTrigger={(mode) => void triggerOpenSide("img-right", "right", mode, null)}
+                    />
+                  )}
                 </header>
                 <div className="image-diff-stage">
                   {imageDiff.tooLarge ? (
@@ -808,237 +1076,292 @@ export function DiffViewer({
         ) : !diff || diff.files.length === 0 ? (
           <div className="empty-state">{emptyLabel || dict.diff.noDiff}</div>
         ) : (
-          diff.files.map((file, fIdx) => (
-            <div key={`${file.path}-${fIdx}`} className="diff-file-card">
-              <div className="diff-file-header">
-                <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {file.path}
-                </span>
-                <span className="mono" style={{ fontSize: 11.2, display: "inline-flex", gap: 6, flexShrink: 0 }}>
-                  {file.isBinary && <span className="st-badge st-unversioned">BIN</span>}
-                  {file.isPropertyOnly && <span className="st-badge st-incoming">PROP</span>}
-                  {file.additions > 0 && <span style={{ color: "var(--status-added)" }}>+{file.additions}</span>}
-                  {file.deletions > 0 && <span style={{ color: "var(--status-deleted)" }}>-{file.deletions}</span>}
-                </span>
-              </div>
+          diff.files.map((file, fIdx) => {
+            const leftKey = `file-${fIdx}-left`;
+            const rightKey = `file-${fIdx}-right`;
+            const leftCanOpen = openSideConfig
+              ? openSideConfig.canOpenFileSide
+                ? openSideConfig.canOpenFileSide("left", file)
+                : openSideConfig.leftAvailable ?? true
+              : false;
+            const rightCanOpen = openSideConfig
+              ? openSideConfig.canOpenFileSide
+                ? openSideConfig.canOpenFileSide("right", file)
+                : openSideConfig.rightAvailable ?? true
+              : false;
+            const showSideHeader = Boolean(
+              (compareContext && viewMode === "side" && !file.isBinary) ||
+                (openSideConfig && !compareContext && !file.isPropertyOnly)
+            );
 
-              {compareContext && viewMode === "side" && !file.isBinary && (
-                <div className="diff-side-header">
-                  <div className="diff-side-col">
-                    <span className="diff-side-badge left">{dict.diff.leftPrefix}</span>
-                    <span className="mono">{leftSideDisplay}</span>
-                  </div>
-                  <div className="diff-side-col">
-                    <span className="diff-side-badge right">{dict.diff.rightPrefix}</span>
-                    <span>{rightSideDisplay}</span>
-                  </div>
+            return (
+              <div key={`${file.path}-${fIdx}`} className="diff-file-card">
+                <div className="diff-file-header">
+                  <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {file.path}
+                  </span>
+                  <span className="mono" style={{ fontSize: 11.2, display: "inline-flex", gap: 6, flexShrink: 0 }}>
+                    {file.isBinary && <span className="st-badge st-unversioned">BIN</span>}
+                    {file.isPropertyOnly && <span className="st-badge st-incoming">PROP</span>}
+                    {file.additions > 0 && <span style={{ color: "var(--status-added)" }}>+{file.additions}</span>}
+                    {file.deletions > 0 && <span style={{ color: "var(--status-deleted)" }}>-{file.deletions}</span>}
+                  </span>
                 </div>
-              )}
 
-              {file.isBinary ? (
-                <div style={{ padding: "12px 14px", fontFamily: "var(--font-sans)", color: "var(--text-secondary)" }}>
-                  {dict.diff.binaryFile}
-                </div>
-              ) : (
-                <>
-                  {file.hunks.map((hunk: DiffHunk, hIdx: number) => {
-                    const indexed = navIndex.hunkData.get(`${fIdx}-${hIdx}`);
-                    const pairs = indexed?.pairs ?? pairHunkLines(hunk.lines);
-                    return (
-                      <div key={hIdx}>
-                        <div className="diff-hunk-header" data-diff-hunk={`${fIdx}-${hIdx}`}>
-                          {hunk.header}
-                        </div>
-                        {viewMode === "unified" ? (
-                          <table className="diff-table">
-                            <tbody>
-                              {hunk.lines.map((line, lIdx) => {
-                                const blockId = indexed ? indexed.unifiedBlockIds[lIdx] : -1;
-                                const prevBlockId =
-                                  indexed && lIdx > 0 ? indexed.unifiedBlockIds[lIdx - 1] : -1;
-                                const nextBlockId =
-                                  indexed && lIdx + 1 < hunk.lines.length
-                                    ? indexed.unifiedBlockIds[lIdx + 1]
-                                    : -1;
-                                const isBlockStart = blockId !== -1 && blockId !== prevBlockId;
-                                const isBlockEnd = blockId !== -1 && blockId !== nextBlockId;
-                                const isActiveBlock = blockId !== -1 && blockId === activeDiffIdx;
-
-                                const conflictId = indexed ? indexed.unifiedConflictIds[lIdx] : -1;
-                                const prevConflictId =
-                                  indexed && lIdx > 0 ? indexed.unifiedConflictIds[lIdx - 1] : -1;
-                                const isConflictStart =
-                                  conflictId !== -1 && conflictId !== prevConflictId;
-                                const isActiveConflict =
-                                  conflictId !== -1 && conflictId === activeConflictIdx;
-                                const isMarker = indexed ? indexed.unifiedIsMarker[lIdx] : false;
-
-                                const rowCls = [
-                                  line.kind === "add"
-                                    ? "diff-row-add"
-                                    : line.kind === "delete"
-                                    ? "diff-row-del"
-                                    : "",
-                                  isActiveBlock ? "diff-block-active" : "",
-                                  isActiveBlock && isBlockStart ? "diff-block-active-start" : "",
-                                  isActiveBlock && isBlockEnd ? "diff-block-active-end" : "",
-                                  isMarker ? "diff-conflict-marker" : "",
-                                  isActiveConflict ? "diff-conflict-active" : "",
-                                ]
-                                  .filter(Boolean)
-                                  .join(" ");
-
-                                const sign =
-                                  line.kind === "add" ? "+" : line.kind === "delete" ? "-" : " ";
-                                const mode =
-                                  line.kind === "add"
-                                    ? "add"
-                                    : line.kind === "delete"
-                                    ? "del"
-                                    : "ctx";
-                                return (
-                                  <tr
-                                    key={lIdx}
-                                    className={rowCls}
-                                    data-diff-block-start={isBlockStart ? blockId : undefined}
-                                    data-conflict-block-start={
-                                      isConflictStart ? conflictId : undefined
-                                    }
-                                    onClick={() => {
-                                      if (blockId !== -1) focusDiff(blockId, false);
-                                      if (conflictId !== -1) focusConflict(conflictId, false);
-                                    }}
-                                  >
-                                    <td className="diff-ln">{line.oldLineNo ?? ""}</td>
-                                    <td className="diff-ln">{line.newLineNo ?? ""}</td>
-                                    <td className="diff-sign">{sign}</td>
-                                    <td className="diff-code">{renderLineContent(line, mode)}</td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        ) : (
-                          <table className="diff-table">
-                            <colgroup>
-                              <col style={{ width: 46 }} />
-                              <col style={{ width: "calc(50% - 46px)" }} />
-                              <col style={{ width: 46 }} />
-                              <col style={{ width: "calc(50% - 46px)" }} />
-                            </colgroup>
-                            <tbody>
-                              {pairs.map((pair, pIdx) => {
-                                const l = pair.left;
-                                const r = pair.right;
-                                const blockId = indexed ? indexed.sideBlockIds[pIdx] : -1;
-                                const prevBlockId =
-                                  indexed && pIdx > 0 ? indexed.sideBlockIds[pIdx - 1] : -1;
-                                const nextBlockId =
-                                  indexed && pIdx + 1 < pairs.length
-                                    ? indexed.sideBlockIds[pIdx + 1]
-                                    : -1;
-                                const isBlockStart = blockId !== -1 && blockId !== prevBlockId;
-                                const isBlockEnd = blockId !== -1 && blockId !== nextBlockId;
-                                const isActiveBlock = blockId !== -1 && blockId === activeDiffIdx;
-
-                                const conflictId = indexed ? indexed.sideConflictIds[pIdx] : -1;
-                                const prevConflictId =
-                                  indexed && pIdx > 0 ? indexed.sideConflictIds[pIdx - 1] : -1;
-                                const isConflictStart =
-                                  conflictId !== -1 && conflictId !== prevConflictId;
-                                const isActiveConflict =
-                                  conflictId !== -1 && conflictId === activeConflictIdx;
-                                const isMarker = indexed ? indexed.sideIsMarker[pIdx] : false;
-
-                                const rowCls = [
-                                  isActiveBlock ? "diff-block-active" : "",
-                                  isActiveBlock && isBlockStart ? "diff-block-active-start" : "",
-                                  isActiveBlock && isBlockEnd ? "diff-block-active-end" : "",
-                                  isMarker ? "diff-conflict-marker" : "",
-                                  isActiveConflict ? "diff-conflict-active" : "",
-                                ]
-                                  .filter(Boolean)
-                                  .join(" ");
-
-                                const lCls = !l
-                                  ? "diff-cell-empty"
-                                  : l.kind === "delete"
-                                  ? "diff-cell-del"
-                                  : "";
-                                const lLnCls = !l
-                                  ? "diff-cell-empty"
-                                  : l.kind === "delete"
-                                  ? "diff-cell-del-ln"
-                                  : "";
-                                const rCls = !r
-                                  ? "diff-cell-empty"
-                                  : r.kind === "add"
-                                  ? "diff-cell-add"
-                                  : "";
-                                const rLnCls = !r
-                                  ? "diff-cell-empty"
-                                  : r.kind === "add"
-                                  ? "diff-cell-add-ln"
-                                  : "";
-                                return (
-                                  <tr
-                                    key={pIdx}
-                                    className={rowCls}
-                                    data-diff-block-start={isBlockStart ? blockId : undefined}
-                                    data-conflict-block-start={
-                                      isConflictStart ? conflictId : undefined
-                                    }
-                                    onClick={() => {
-                                      if (blockId !== -1) focusDiff(blockId, false);
-                                      if (conflictId !== -1) focusConflict(conflictId, false);
-                                    }}
-                                  >
-                                    <td className={`diff-ln ${lLnCls}`}>{l?.oldLineNo ?? ""}</td>
-                                    <td
-                                      className={`diff-code ${lCls}`}
-                                      style={{ borderRight: "1px solid var(--border-subtle)" }}
-                                    >
-                                      {l
-                                        ? renderLineContent(
-                                            l,
-                                            l.kind === "delete" ? "del" : "ctx"
-                                          )
-                                        : ""}
-                                    </td>
-                                    <td className={`diff-ln ${rLnCls}`}>{r?.newLineNo ?? ""}</td>
-                                    <td className={`diff-code ${rCls}`}>
-                                      {r
-                                        ? renderLineContent(r, r.kind === "add" ? "add" : "ctx")
-                                        : ""}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        )}
+                {showSideHeader && (
+                  <div className="diff-side-header">
+                    <div className="diff-side-col">
+                      <div className="diff-side-col-label">
+                        <span className="diff-side-badge left">{dict.diff.leftPrefix}</span>
+                        <span className="mono diff-side-title" title={leftSideDisplay}>
+                          {leftSideDisplay}
+                        </span>
                       </div>
-                    );
-                  })}
-                  {file.rawMeta.length > 0 && (
-                    <div
-                      style={{
-                        padding: "8px 14px",
-                        borderTop: "1px solid var(--border-subtle)",
-                        background: "var(--bg-surface-alt)",
-                        color: "var(--text-secondary)",
-                        fontSize: 11.5,
-                      }}
-                    >
-                      {file.rawMeta.map((m, mi) => (
-                        <div key={mi}>{m}</div>
-                      ))}
+                      {openSideConfig && !compareContext && (
+                        <SideOpenSplitButton
+                          dict={dict}
+                          side="left"
+                          menuKey={leftKey}
+                          openMenuKey={openMenuKey}
+                          setOpenMenuKey={setOpenMenuKey}
+                          available={leftCanOpen}
+                          readOnlyHint={openSideConfig.leftReadOnly ?? true}
+                          busy={openingKey === leftKey}
+                          externalEditor={openSideConfig.externalEditor}
+                          onTrigger={(mode) => void triggerOpenSide(leftKey, "left", mode, file)}
+                        />
+                      )}
                     </div>
-                  )}
-                </>
-              )}
-            </div>
-          ))
+                    <div className="diff-side-col">
+                      <div className="diff-side-col-label">
+                        <span className="diff-side-badge right">{dict.diff.rightPrefix}</span>
+                        <span className="diff-side-title" title={rightSideDisplay}>
+                          {rightSideDisplay}
+                        </span>
+                      </div>
+                      {openSideConfig && !compareContext && (
+                        <SideOpenSplitButton
+                          dict={dict}
+                          side="right"
+                          menuKey={rightKey}
+                          openMenuKey={openMenuKey}
+                          setOpenMenuKey={setOpenMenuKey}
+                          available={rightCanOpen}
+                          readOnlyHint={openSideConfig.rightReadOnly ?? false}
+                          busy={openingKey === rightKey}
+                          externalEditor={openSideConfig.externalEditor}
+                          onTrigger={(mode) => void triggerOpenSide(rightKey, "right", mode, file)}
+                        />
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {file.isBinary ? (
+                  <div style={{ padding: "12px 14px", fontFamily: "var(--font-sans)", color: "var(--text-secondary)" }}>
+                    {dict.diff.binaryFile}
+                  </div>
+                ) : (
+                  <>
+                    {file.hunks.map((hunk: DiffHunk, hIdx: number) => {
+                      const indexed = navIndex.hunkData.get(`${fIdx}-${hIdx}`);
+                      const pairs = indexed?.pairs ?? pairHunkLines(hunk.lines);
+                      return (
+                        <div key={hIdx}>
+                          <div className="diff-hunk-header" data-diff-hunk={`${fIdx}-${hIdx}`}>
+                            {hunk.header}
+                          </div>
+                          {viewMode === "unified" ? (
+                            <table className="diff-table">
+                              <tbody>
+                                {hunk.lines.map((line, lIdx) => {
+                                  const blockId = indexed ? indexed.unifiedBlockIds[lIdx] : -1;
+                                  const prevBlockId =
+                                    indexed && lIdx > 0 ? indexed.unifiedBlockIds[lIdx - 1] : -1;
+                                  const nextBlockId =
+                                    indexed && lIdx + 1 < hunk.lines.length
+                                      ? indexed.unifiedBlockIds[lIdx + 1]
+                                      : -1;
+                                  const isBlockStart = blockId !== -1 && blockId !== prevBlockId;
+                                  const isBlockEnd = blockId !== -1 && blockId !== nextBlockId;
+                                  const isActiveBlock = blockId !== -1 && blockId === activeDiffIdx;
+
+                                  const conflictId = indexed ? indexed.unifiedConflictIds[lIdx] : -1;
+                                  const prevConflictId =
+                                    indexed && lIdx > 0 ? indexed.unifiedConflictIds[lIdx - 1] : -1;
+                                  const isConflictStart =
+                                    conflictId !== -1 && conflictId !== prevConflictId;
+                                  const isActiveConflict =
+                                    conflictId !== -1 && conflictId === activeConflictIdx;
+                                  const isMarker = indexed ? indexed.unifiedIsMarker[lIdx] : false;
+
+                                  const rowCls = [
+                                    line.kind === "add"
+                                      ? "diff-row-add"
+                                      : line.kind === "delete"
+                                      ? "diff-row-del"
+                                      : "",
+                                    isActiveBlock ? "diff-block-active" : "",
+                                    isActiveBlock && isBlockStart ? "diff-block-active-start" : "",
+                                    isActiveBlock && isBlockEnd ? "diff-block-active-end" : "",
+                                    isMarker ? "diff-conflict-marker" : "",
+                                    isActiveConflict ? "diff-conflict-active" : "",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" ");
+
+                                  const sign =
+                                    line.kind === "add" ? "+" : line.kind === "delete" ? "-" : " ";
+                                  const mode =
+                                    line.kind === "add"
+                                      ? "add"
+                                      : line.kind === "delete"
+                                      ? "del"
+                                      : "ctx";
+                                  return (
+                                    <tr
+                                      key={lIdx}
+                                      className={rowCls}
+                                      data-diff-block-start={isBlockStart ? blockId : undefined}
+                                      data-conflict-block-start={
+                                        isConflictStart ? conflictId : undefined
+                                      }
+                                      onClick={() => {
+                                        if (blockId !== -1) focusDiff(blockId, false);
+                                        if (conflictId !== -1) focusConflict(conflictId, false);
+                                      }}
+                                    >
+                                      <td className="diff-ln">{line.oldLineNo ?? ""}</td>
+                                      <td className="diff-ln">{line.newLineNo ?? ""}</td>
+                                      <td className="diff-sign">{sign}</td>
+                                      <td className="diff-code">{renderLineContent(line, mode)}</td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          ) : (
+                            <table className="diff-table">
+                              <colgroup>
+                                <col style={{ width: 46 }} />
+                                <col style={{ width: "calc(50% - 46px)" }} />
+                                <col style={{ width: 46 }} />
+                                <col style={{ width: "calc(50% - 46px)" }} />
+                              </colgroup>
+                              <tbody>
+                                {pairs.map((pair, pIdx) => {
+                                  const l = pair.left;
+                                  const r = pair.right;
+                                  const blockId = indexed ? indexed.sideBlockIds[pIdx] : -1;
+                                  const prevBlockId =
+                                    indexed && pIdx > 0 ? indexed.sideBlockIds[pIdx - 1] : -1;
+                                  const nextBlockId =
+                                    indexed && pIdx + 1 < pairs.length
+                                      ? indexed.sideBlockIds[pIdx + 1]
+                                      : -1;
+                                  const isBlockStart = blockId !== -1 && blockId !== prevBlockId;
+                                  const isBlockEnd = blockId !== -1 && blockId !== nextBlockId;
+                                  const isActiveBlock = blockId !== -1 && blockId === activeDiffIdx;
+
+                                  const conflictId = indexed ? indexed.sideConflictIds[pIdx] : -1;
+                                  const prevConflictId =
+                                    indexed && pIdx > 0 ? indexed.sideConflictIds[pIdx - 1] : -1;
+                                  const isConflictStart =
+                                    conflictId !== -1 && conflictId !== prevConflictId;
+                                  const isActiveConflict =
+                                    conflictId !== -1 && conflictId === activeConflictIdx;
+                                  const isMarker = indexed ? indexed.sideIsMarker[pIdx] : false;
+
+                                  const rowCls = [
+                                    isActiveBlock ? "diff-block-active" : "",
+                                    isActiveBlock && isBlockStart ? "diff-block-active-start" : "",
+                                    isActiveBlock && isBlockEnd ? "diff-block-active-end" : "",
+                                    isMarker ? "diff-conflict-marker" : "",
+                                    isActiveConflict ? "diff-conflict-active" : "",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" ");
+
+                                  const lCls = !l
+                                    ? "diff-cell-empty"
+                                    : l.kind === "delete"
+                                    ? "diff-cell-del"
+                                    : "";
+                                  const lLnCls = !l
+                                    ? "diff-cell-empty"
+                                    : l.kind === "delete"
+                                    ? "diff-cell-del-ln"
+                                    : "";
+                                  const rCls = !r
+                                    ? "diff-cell-empty"
+                                    : r.kind === "add"
+                                    ? "diff-cell-add"
+                                    : "";
+                                  const rLnCls = !r
+                                    ? "diff-cell-empty"
+                                    : r.kind === "add"
+                                    ? "diff-cell-add-ln"
+                                    : "";
+                                  return (
+                                    <tr
+                                      key={pIdx}
+                                      className={rowCls}
+                                      data-diff-block-start={isBlockStart ? blockId : undefined}
+                                      data-conflict-block-start={
+                                        isConflictStart ? conflictId : undefined
+                                      }
+                                      onClick={() => {
+                                        if (blockId !== -1) focusDiff(blockId, false);
+                                        if (conflictId !== -1) focusConflict(conflictId, false);
+                                      }}
+                                    >
+                                      <td className={`diff-ln ${lLnCls}`}>{l?.oldLineNo ?? ""}</td>
+                                      <td
+                                        className={`diff-code ${lCls}`}
+                                        style={{ borderRight: "1px solid var(--border-subtle)" }}
+                                      >
+                                        {l
+                                          ? renderLineContent(
+                                              l,
+                                              l.kind === "delete" ? "del" : "ctx"
+                                            )
+                                          : ""}
+                                      </td>
+                                      <td className={`diff-ln ${rLnCls}`}>{r?.newLineNo ?? ""}</td>
+                                      <td className={`diff-code ${rCls}`}>
+                                        {r
+                                          ? renderLineContent(r, r.kind === "add" ? "add" : "ctx")
+                                          : ""}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {file.rawMeta.length > 0 && (
+                      <div
+                        style={{
+                          padding: "8px 14px",
+                          borderTop: "1px solid var(--border-subtle)",
+                          background: "var(--bg-surface-alt)",
+                          color: "var(--text-secondary)",
+                          fontSize: 11.5,
+                        }}
+                      >
+                        {file.rawMeta.map((m, mi) => (
+                          <div key={mi}>{m}</div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            );
+          })
         )}
       </div>
     </div>

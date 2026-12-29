@@ -234,13 +234,10 @@ fn parse_range(raw: &str) -> (usize, usize) {
 }
 
 fn apply_intraline_highlights(hunk: &mut DiffHunk) {
-    if hunk.lines.len() > MAX_INTRALINE_HUNK_LINES {
-        return;
-    }
-
     let len = hunk.lines.len();
     let mut i = 0;
-    while i < len {
+    let mut highlighted_pairs = 0usize;
+    while i < len && highlighted_pairs < MAX_INTRALINE_HUNK_LINES {
         if hunk.lines[i].kind != "delete" {
             i += 1;
             continue;
@@ -258,6 +255,9 @@ fn apply_intraline_highlights(hunk: &mut DiffHunk) {
 
         let pair_count = (del_end - del_start).min(add_end - add_start);
         for offset in 0..pair_count {
+            if highlighted_pairs >= MAX_INTRALINE_HUNK_LINES {
+                break;
+            }
             let old_text = hunk.lines[del_start + offset].content.clone();
             let new_text = hunk.lines[add_start + offset].content.clone();
             if old_text.chars().count() > MAX_INTRALINE_LINE_CHARS
@@ -268,6 +268,7 @@ fn apply_intraline_highlights(hunk: &mut DiffHunk) {
             let (old_segs, new_segs) = compute_inline_segments(&old_text, &new_text);
             hunk.lines[del_start + offset].segments = old_segs;
             hunk.lines[add_start + offset].segments = new_segs;
+            highlighted_pairs += 1;
         }
     }
 }
@@ -558,6 +559,7 @@ fn build_hunks_from_groups(
 
 /// Computes a structured `DiffResult` with hunks and intraline word highlights directly from two
 /// in-memory text buffers (e.g. `svn cat -r REV` output vs. current working copy file).
+/// When `full_context` is true, returns the entire file from line 1 to EOF whenever there is at least one change.
 pub fn diff_text_buffers(
     path: &str,
     old_text: &str,
@@ -565,6 +567,7 @@ pub fn diff_text_buffers(
     old_header: &str,
     new_header: &str,
     ignore_whitespace: bool,
+    full_context: bool,
 ) -> DiffResult {
     let old_lines: Vec<&str> = old_text
         .lines()
@@ -574,6 +577,18 @@ pub fn diff_text_buffers(
         .lines()
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .collect();
+
+    let collect_groups = |ops: &[DiffOp], grouped: Vec<Vec<DiffOp>>| -> Vec<Vec<DiffOp>> {
+        if !full_context {
+            return grouped;
+        }
+        let has_change = ops.iter().any(|op| !matches!(op, DiffOp::Equal { .. }));
+        if !has_change {
+            Vec::new()
+        } else {
+            vec![ops.to_vec()]
+        }
+    };
 
     let (hunks, additions, deletions, total_bytes, truncated) = if ignore_whitespace {
         let old_keys: Vec<String> = old_lines
@@ -587,10 +602,12 @@ pub fn diff_text_buffers(
         let old_key_refs: Vec<&str> = old_keys.iter().map(|s| s.as_str()).collect();
         let new_key_refs: Vec<&str> = new_keys.iter().map(|s| s.as_str()).collect();
         let diff = TextDiff::from_slices(&old_key_refs, &new_key_refs);
-        build_hunks_from_groups(diff.grouped_ops(3), &old_lines, &new_lines)
+        let groups = collect_groups(diff.ops(), diff.grouped_ops(3));
+        build_hunks_from_groups(groups, &old_lines, &new_lines)
     } else {
         let diff = TextDiff::from_slices(&old_lines, &new_lines);
-        build_hunks_from_groups(diff.grouped_ops(3), &old_lines, &new_lines)
+        let groups = collect_groups(diff.ops(), diff.grouped_ops(3));
+        build_hunks_from_groups(groups, &old_lines, &new_lines)
     };
 
     if hunks.is_empty() {
@@ -675,6 +692,7 @@ svn:mime-type = application/octet-stream
             "src/main.rs (r10)",
             "src/main.rs (working copy)",
             false,
+            false,
         );
         assert_eq!(res.files.len(), 1);
         let f = &res.files[0];
@@ -696,18 +714,43 @@ svn:mime-type = application/octet-stream
     fn diffs_text_buffers_ignoring_whitespace() {
         let old = "let a = 1;\n    let b = 2;\n";
         let new = "let   a = 1;\n  let b   = 2;\n";
-        let normal = diff_text_buffers("a.rs", old, new, "r1", "wc", false);
+        let normal = diff_text_buffers("a.rs", old, new, "r1", "wc", false, false);
         assert_eq!(normal.files.len(), 1);
-        let ignored = diff_text_buffers("a.rs", old, new, "r1", "wc", true);
+        let ignored = diff_text_buffers("a.rs", old, new, "r1", "wc", true, false);
         assert!(ignored.files.is_empty());
     }
 
     #[test]
     fn diffs_identical_buffers_returns_empty_files() {
         let text = "line 1\nline 2\n";
-        let res = diff_text_buffers("a.txt", text, text, "r5", "wc", false);
+        let res = diff_text_buffers("a.txt", text, text, "r5", "wc", false, true);
         assert!(res.files.is_empty());
         assert!(!res.truncated);
+    }
+
+    #[test]
+    fn full_context_diff_includes_entire_file_and_preserves_intraline_highlights() {
+        let mut old_lines: Vec<String> = (1..=500).map(|i| format!("line {}", i)).collect();
+        let mut new_lines = old_lines.clone();
+        old_lines[250] = "let status = \"old_value\";".to_string();
+        new_lines[250] = "let status = \"new_value\";".to_string();
+        let old = old_lines.join("\n");
+        let new = new_lines.join("\n");
+
+        let compact = diff_text_buffers("big.rs", &old, &new, "r1", "wc", false, false);
+        assert_eq!(compact.files.len(), 1);
+        assert!(compact.files[0].hunks[0].lines.len() < 20);
+
+        let full = diff_text_buffers("big.rs", &old, &new, "r1", "wc", false, true);
+        assert_eq!(full.files.len(), 1);
+        assert_eq!(full.files[0].hunks.len(), 1);
+        assert_eq!(full.files[0].hunks[0].lines.len(), 501);
+        assert_eq!(full.files[0].hunks[0].lines[0].content, "line 1");
+        assert_eq!(full.files[0].hunks[0].lines.last().unwrap().content, "line 500");
+        assert!(full.files[0].hunks[0]
+            .lines
+            .iter()
+            .any(|l| l.kind == "delete" && l.segments.iter().any(|s| s.emphasized && s.text.contains("old_value"))));
     }
 
     #[test]

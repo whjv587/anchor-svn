@@ -14,7 +14,7 @@ import type { I18nDict } from "../i18n/zh";
 import { fmt } from "../i18n";
 import type { DiffResult, ImageDiffData, StatusEntry } from "../types/svn";
 import { isCommitableStatus, parentDir, splitForMiddleEllipsis, statusCodeChar, statusCssClass } from "../lib/format";
-import { DiffViewer } from "./DiffViewer";
+import { DiffViewer, type DiffSideOpenConfig } from "./DiffViewer";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
 export type StatusFilter =
@@ -43,6 +43,9 @@ interface StatusViewProps {
   diffLoading: boolean;
   ignoreWhitespace: boolean;
   onToggleIgnoreWhitespace: () => void;
+  showFullFile: boolean;
+  onToggleShowFullFile: () => void;
+  diffOpenSideConfig?: DiffSideOpenConfig | null;
   pristineOnDemand: boolean;
   onRowContextMenu: (e: React.MouseEvent, entry: StatusEntry) => void;
   onQuickCommit: (message: string, paths: string[]) => Promise<void>;
@@ -202,6 +205,9 @@ export function StatusView({
   diffLoading,
   ignoreWhitespace,
   onToggleIgnoreWhitespace,
+  showFullFile,
+  onToggleShowFullFile,
+  diffOpenSideConfig,
   pristineOnDemand,
   onRowContextMenu,
   onQuickCommit,
@@ -763,6 +769,9 @@ export function StatusView({
             loading={diffLoading}
             ignoreWhitespace={ignoreWhitespace}
             onToggleIgnoreWhitespace={onToggleIgnoreWhitespace}
+            showFullFile={showFullFile}
+            onToggleShowFullFile={onToggleShowFullFile}
+            openSideConfig={diffOpenSideConfig}
             pristineOnDemand={pristineOnDemand}
             emptyLabel={focusedPath ? dict.diff.noDiff : dict.status.selectFileDiff}
             onCompareWithRevision={

@@ -124,6 +124,7 @@ pub fn run() {
             commands::svn_diff_revisions,
             commands::svn_image_diff,
             commands::svn_compare_file_revision,
+            commands::svn_materialize_file,
             commands::svn_log,
             commands::svn_list,
             commands::svn_cat,
@@ -160,6 +161,7 @@ pub fn run() {
             commands::reveal_in_file_manager,
             commands::open_in_terminal,
             commands::open_in_external_editor,
+            commands::open_file_with_mode,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AnchorSVN");

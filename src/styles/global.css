@@ -1292,7 +1292,7 @@ button:disabled {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  overflow: hidden;
+  overflow: visible;
   display: flex;
   flex-direction: column;
 }
@@ -1301,10 +1301,13 @@ button:disabled {
   padding: 8px 12px;
   background: var(--bg-surface-alt);
   border-bottom: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
   font-family: var(--font-sans);
   font-size: 12px;
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
 .image-diff-stage {
@@ -2618,10 +2621,25 @@ button:disabled {
 .diff-side-col {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px 5px 12px;
+  min-width: 0;
+  overflow: visible;
+}
+
+.diff-side-col-label {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
-  padding: 5px 12px;
   min-width: 0;
   overflow: hidden;
+}
+
+.diff-side-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .diff-side-col:first-child {
@@ -3925,6 +3943,170 @@ button:disabled {
   gap: 8px;
   flex-shrink: 0;
 }
+
+/* ==========================================================================
+   DiffViewer Full-File Toggle & Cornerstone-Style Side Open Controls
+   ========================================================================== */
+.diff-toolbar-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11.4px;
+  font-weight: 540;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.diff-toolbar-check:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.diff-toolbar-check.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-soft-strong);
+  color: var(--accent-text);
+}
+
+.diff-toolbar-check input[type="checkbox"] {
+  margin: 0;
+  width: 12px;
+  height: 12px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.diff-open-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.diff-open-split {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-xs);
+  overflow: hidden;
+}
+
+.diff-open-split.disabled {
+  opacity: 0.45;
+}
+
+.diff-open-main,
+.diff-open-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.diff-open-main {
+  gap: 4px;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+
+.diff-open-caret {
+  width: 19px;
+  padding: 0;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.diff-open-main:hover:not(:disabled),
+.diff-open-caret:hover:not(:disabled),
+.diff-open-caret.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.diff-open-main:disabled,
+.diff-open-caret:disabled {
+  cursor: not-allowed;
+}
+
+.diff-open-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  min-width: 215px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-md);
+  backdrop-filter: blur(14px);
+  z-index: 1210;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--font-sans);
+}
+
+.diff-open-menu.align-left {
+  left: 0;
+}
+
+.diff-open-menu.align-right {
+  right: 0;
+}
+
+.diff-open-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.8px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.diff-open-menu-item:hover {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.diff-open-menu-sep {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 2px 4px;
+}
+
+.diff-open-menu-note {
+  padding: 4px 9px 3px;
+  font-size: 10.6px;
+  color: var(--text-tertiary);
+  line-height: 1.35;
+}
+
 
 
 

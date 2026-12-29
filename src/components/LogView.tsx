@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   Download,
@@ -10,11 +10,12 @@ import {
   Search,
 } from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
-import type { DiffResult, LogEntry, LogPath } from "../types/svn";
-import { formatShortDate, splitForMiddleEllipsis, statusCssClass } from "../lib/format";
+import type { DiffFile, DiffResult, LogEntry, LogPath } from "../types/svn";
+import { formatShortDate, joinPath, splitForMiddleEllipsis, statusCssClass } from "../lib/format";
 import { api, parseStructuredError } from "../lib/tauri";
+import { openDiffSideInExternalApp } from "../lib/openDiffFile";
 import { wcCache } from "../lib/wcCache";
-import { DiffViewer } from "./DiffViewer";
+import { DiffViewer, type DiffSideOpenConfig } from "./DiffViewer";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
 interface LogViewProps {
@@ -24,6 +25,10 @@ interface LogViewProps {
   repoRoot?: string | null;
   highlightRev?: number | null;
   canCompareWithWc?: boolean;
+  showFullFile?: boolean;
+  onToggleShowFullFile?: () => void;
+  platform?: string;
+  externalEditor?: string | null;
   onComparePathWithWc?: (logPath: LogPath, rev: number) => void;
   onPathContextMenu?: (
     e: React.MouseEvent,
@@ -36,6 +41,15 @@ interface LogViewProps {
   onBranchFromRev?: (rev: number) => void;
   onExportRev?: (rev: number) => void;
   onError: (err: unknown) => void;
+}
+
+interface LogDiffMeta {
+  leftRev: number;
+  rightRev: number;
+  targetBase: string;
+  isSinglePath: boolean;
+  singlePathAction?: string;
+  commitPaths?: LogPath[];
 }
 
 function actionClass(action: string): string {
@@ -55,6 +69,10 @@ export function LogView({
   repoRoot,
   highlightRev,
   canCompareWithWc,
+  showFullFile = false,
+  onToggleShowFullFile,
+  platform = "macos",
+  externalEditor,
   onComparePathWithWc,
   onPathContextMenu,
   onUpdateToRev,
@@ -73,6 +91,7 @@ export function LogView({
   const [selectedRevs, setSelectedRevs] = useState<number[]>([]);
   const [focusedEntry, setFocusedEntry] = useState<LogEntry | null>(null);
   const [diff, setDiff] = useState<DiffResult | null>(null);
+  const [diffMeta, setDiffMeta] = useState<LogDiffMeta | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [comparingTwo, setComparingTwo] = useState(false);
   const [ignoreWs, setIgnoreWs] = useState(false);
@@ -186,7 +205,13 @@ export function LogView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target, stopOnCopy, mergeHistory, highlightRev]);
 
-  const loadRevDiff = async (rev: number, path?: string | null, ws = ignoreWs) => {
+  const loadRevDiff = async (
+    rev: number,
+    path?: string | null,
+    ws = ignoreWs,
+    full = showFullFile,
+    entryHint?: LogEntry | null
+  ) => {
     diffReqIdRef.current += 1;
     const reqId = diffReqIdRef.current;
     setDiffLoading(true);
@@ -207,12 +232,25 @@ export function LogView({
       }
       const diffTarget = path && effectiveRoot ? `${effectiveRoot.replace(/\/+$/, "")}${path}` : target;
       setFocusedDiffTarget(path || null);
-      const res = await api.diffRevisions(diffTarget, null, null, rev, ws);
+      const res = await api.diffRevisions(diffTarget, null, null, rev, ws, full);
       if (reqId !== diffReqIdRef.current) return;
+      const entryForPaths = entryHint ?? (focusedEntry?.revision === rev ? focusedEntry : null);
+      const matchedPath = path
+        ? entryForPaths?.paths.find((lp) => lp.path === path)
+        : undefined;
+      setDiffMeta({
+        leftRev: rev - 1,
+        rightRev: rev,
+        targetBase: diffTarget,
+        isSinglePath: Boolean(path),
+        singlePathAction: matchedPath?.action,
+        commitPaths: entryForPaths?.paths,
+      });
       setDiff(res);
     } catch (err) {
       if (reqId === diffReqIdRef.current) {
         setDiff(null);
+        setDiffMeta(null);
         onError(err);
       }
     } finally {
@@ -222,7 +260,7 @@ export function LogView({
     }
   };
 
-  const compareSelectedTwo = async () => {
+  const compareSelectedTwo = async (ws = ignoreWs, full = showFullFile) => {
     if (selectedRevs.length !== 2 || diffLoading) return;
     diffReqIdRef.current += 1;
     const reqId = diffReqIdRef.current;
@@ -230,8 +268,14 @@ export function LogView({
     setDiffLoading(true);
     setComparingTwo(true);
     try {
-      const res = await api.diffRevisions(target, String(a), String(b), null, ignoreWs);
+      const res = await api.diffRevisions(target, String(a), String(b), null, ws, full);
       if (reqId !== diffReqIdRef.current) return;
+      setDiffMeta({
+        leftRev: a,
+        rightRev: b,
+        targetBase: target,
+        isSinglePath: false,
+      });
       setDiff(res);
       setFocusedDiffTarget(`r${a}:r${b}`);
     } catch (err) {
@@ -257,7 +301,85 @@ export function LogView({
       setSelectedRevs([entry.revision]);
     }
     setFocusedEntry(entry);
-    void loadRevDiff(entry.revision, null, ignoreWs);
+    void loadRevDiff(entry.revision, null, ignoreWs, showFullFile, entry);
+  };
+
+  const openSideConfig: DiffSideOpenConfig | null = useMemo(() => {
+    if (!diffMeta) return null;
+    const findActionForFile = (file: DiffFile): string | undefined => {
+      if (diffMeta.isSinglePath) return diffMeta.singlePathAction;
+      if (!diffMeta.commitPaths) return undefined;
+      const norm = file.path.replace(/\\/g, "/").replace(/^\/+/, "");
+      const hit = diffMeta.commitPaths.find((lp) => {
+        const lpNorm = lp.path.replace(/^\/+/, "");
+        return lpNorm === norm || lpNorm.endsWith(`/${norm}`);
+      });
+      return hit?.action;
+    };
+
+    const resolveTargetForFile = (file: DiffFile): { target: string; relPath: string } => {
+      if (diffMeta.isSinglePath) {
+        return { target: diffMeta.targetBase, relPath: file.path || diffMeta.targetBase };
+      }
+      const cleanRel = file.path.replace(/\\/g, "/").replace(/^\/+/, "");
+      if (diffMeta.targetBase.includes("://")) {
+        const base = diffMeta.targetBase.replace(/\/+$/, "");
+        if (cleanRel && !base.endsWith(`/${cleanRel}`)) {
+          return { target: `${base}/${cleanRel}`, relPath: cleanRel };
+        }
+        return { target: base, relPath: cleanRel || base };
+      }
+      return {
+        target: cleanRel ? joinPath(diffMeta.targetBase, cleanRel) : diffMeta.targetBase,
+        relPath: cleanRel || diffMeta.targetBase,
+      };
+    };
+
+    return {
+      leftLabel: diffMeta.leftRev >= 1 ? `r${diffMeta.leftRev}` : "r0",
+      rightLabel: `r${diffMeta.rightRev}`,
+      leftReadOnly: true,
+      rightReadOnly: true,
+      externalEditor,
+      canOpenFileSide: (side, file) => {
+        const action = findActionForFile(file)?.toUpperCase();
+        if (side === "left") {
+          if (diffMeta.leftRev < 1) return false;
+          if (action === "A") return false;
+          return true;
+        }
+        if (action === "D") return false;
+        return true;
+      },
+      onOpenSide: async (side, mode, file) => {
+        if (!file) return;
+        const rev = side === "left" ? diffMeta.leftRev : diffMeta.rightRev;
+        if (rev < 1) return;
+        const resolved = resolveTargetForFile(file);
+        try {
+          await openDiffSideInExternalApp(
+            {
+              wcPath: wcPath ?? null,
+              target: resolved.target,
+              relPath: resolved.relPath,
+              revision: String(rev),
+            },
+            mode,
+            { platform, pickerTitle: dict.diff.openWithPickerTitle }
+          );
+        } catch (err) {
+          onError(err);
+        }
+      },
+    };
+  }, [diffMeta, wcPath, platform, externalEditor, dict.diff.openWithPickerTitle, onError]);
+
+  const reloadActiveDiff = (nextWs: boolean, nextFull: boolean) => {
+    if (diffMeta && focusedDiffTarget?.startsWith("r") && focusedDiffTarget.includes(":r")) {
+      void compareSelectedTwo(nextWs, nextFull);
+    } else if (focusedEntry) {
+      void loadRevDiff(focusedEntry.revision, focusedDiffTarget, nextWs, nextFull, focusedEntry);
+    }
   };
 
   return (
@@ -523,13 +645,22 @@ export function LogView({
               diff={diff}
               loading={diffLoading}
               ignoreWhitespace={ignoreWs}
+              showFullFile={showFullFile}
+              openSideConfig={openSideConfig}
               onToggleIgnoreWhitespace={() => {
                 const next = !ignoreWs;
                 setIgnoreWs(next);
-                if (focusedEntry) {
-                  void loadRevDiff(focusedEntry.revision, focusedDiffTarget, next);
-                }
+                reloadActiveDiff(next, showFullFile);
               }}
+              onToggleShowFullFile={
+                onToggleShowFullFile
+                  ? () => {
+                      const next = !showFullFile;
+                      onToggleShowFullFile();
+                      reloadActiveDiff(ignoreWs, next);
+                    }
+                  : undefined
+              }
             />
           </div>
         </div>

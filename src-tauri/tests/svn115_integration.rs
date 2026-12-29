@@ -168,7 +168,7 @@ async fn end_to_end_svn_1_15_features() {
     )
     .unwrap();
     let diff = client
-        .diff_working(&wc32_s, &["hello.rs".into()], false, None)
+        .diff_working(&wc32_s, &["hello.rs".into()], false, false, None)
         .await
         .expect("diff working");
     assert_eq!(diff.files.len(), 1);

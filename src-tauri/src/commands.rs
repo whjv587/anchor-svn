@@ -423,11 +423,18 @@ pub async fn svn_diff_working(
     wc_path: String,
     paths: Vec<String>,
     ignore_whitespace: bool,
+    full_context: Option<bool>,
     auth: Option<AuthOptions>,
 ) -> Result<DiffResult, SvnError> {
     let client = state.client(&app)?;
     client
-        .diff_working(&wc_path, &paths, ignore_whitespace, auth.as_ref())
+        .diff_working(
+            &wc_path,
+            &paths,
+            ignore_whitespace,
+            full_context.unwrap_or(false),
+            auth.as_ref(),
+        )
         .await
 }
 
@@ -440,6 +447,7 @@ pub async fn svn_diff_revisions(
     rev2: Option<String>,
     change_rev: Option<i64>,
     ignore_whitespace: bool,
+    full_context: Option<bool>,
     auth: Option<AuthOptions>,
 ) -> Result<DiffResult, SvnError> {
     let client = state.client(&app)?;
@@ -450,6 +458,7 @@ pub async fn svn_diff_revisions(
             rev2.as_deref(),
             change_rev,
             ignore_whitespace,
+            full_context.unwrap_or(false),
             auth.as_ref(),
         )
         .await
@@ -476,6 +485,7 @@ pub async fn svn_compare_file_revision(
     revision: String,
     repo_target_url: Option<String>,
     ignore_whitespace: bool,
+    full_context: Option<bool>,
     auth: Option<AuthOptions>,
 ) -> Result<CompareRevisionResult, SvnError> {
     let client = state.client(&app)?;
@@ -486,6 +496,29 @@ pub async fn svn_compare_file_revision(
             &revision,
             repo_target_url.as_deref(),
             ignore_whitespace,
+            full_context.unwrap_or(false),
+            auth.as_ref(),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn svn_materialize_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    wc_path: Option<String>,
+    target: String,
+    rel_path: String,
+    revision: Option<String>,
+    auth: Option<AuthOptions>,
+) -> Result<String, SvnError> {
+    let client = state.client(&app)?;
+    client
+        .materialize_file(
+            wc_path.as_deref(),
+            &target,
+            &rel_path,
+            revision.as_deref(),
             auth.as_ref(),
         )
         .await
@@ -1041,6 +1074,40 @@ pub fn open_in_terminal(path: String) -> Result<(), SvnError> {
     Ok(())
 }
 
+fn open_path_with_system_default(path: &str) -> Result<(), SvnError> {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(path).spawn()?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd").args(["/c", "start", "", path]).spawn()?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open").arg(path).spawn()?;
+    }
+    Ok(())
+}
+
+fn open_path_with_app(path: &str, app_cmd: &str) -> Result<(), SvnError> {
+    let trimmed = app_cmd.trim();
+    if trimmed.is_empty() {
+        return open_path_with_system_default(path);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if trimmed.ends_with(".app") || trimmed.ends_with(".app/") {
+            Command::new("open")
+                .args(["-a", trimmed.trim_end_matches('/'), path])
+                .spawn()?;
+            return Ok(());
+        }
+    }
+    Command::new(trimmed).arg(path).spawn()?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn open_in_external_editor(state: State<'_, AppState>, path: String) -> Result<(), SvnError> {
     let editor = state
@@ -1055,22 +1122,43 @@ pub fn open_in_external_editor(state: State<'_, AppState>, path: String) -> Resu
     if let Some(cmd) = editor {
         let trimmed = cmd.trim();
         if !trimmed.is_empty() {
-            Command::new(trimmed).arg(&path).spawn()?;
-            return Ok(());
+            return open_path_with_app(&path, trimmed);
         }
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open").arg(&path).spawn()?;
+    open_path_with_system_default(&path)
+}
+
+/// Opens a file with an explicit mode:
+/// - `"editor"`: configured external editor (falls back to OS default app)
+/// - `"default"`: OS default associated application
+/// - `"open_with"`: specified `app_path` (macOS `open -a` / executable) or native Windows Open With dialog
+/// - `"reveal"`: highlight file in Finder / Explorer
+#[tauri::command]
+pub fn open_file_with_mode(
+    state: State<'_, AppState>,
+    path: String,
+    mode: String,
+    app_path: Option<String>,
+) -> Result<(), SvnError> {
+    match mode.as_str() {
+        "reveal" => reveal_in_file_manager(path),
+        "default" => open_path_with_system_default(&path),
+        "editor" => open_in_external_editor(state, path),
+        "open_with" => {
+            if let Some(app) = app_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                return open_path_with_app(&path, app);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                Command::new("rundll32.exe")
+                    .args(["shell32.dll,OpenAs_RunDLL", &path])
+                    .spawn()?;
+                return Ok(());
+            }
+            #[allow(unreachable_code)]
+            open_path_with_system_default(&path)
+        }
+        _ => open_path_with_system_default(&path),
     }
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("cmd").args(["/c", "start", "", &path]).spawn()?;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        Command::new("xdg-open").arg(&path).spawn()?;
-    }
-    Ok(())
 }

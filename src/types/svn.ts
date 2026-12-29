@@ -338,7 +338,10 @@ export interface AppSettings {
   defaultStorePristine?: boolean | null;
   defaultCompatibleVersion?: string | null;
   externalEditor?: string | null;
+  diffShowFullFile?: boolean;
 }
+
+export type ExternalOpenMode = "editor" | "default" | "open_with" | "reveal";
 
 export interface AppConfig {
   workingCopies: WorkingCopyBookmark[];

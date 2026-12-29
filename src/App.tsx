@@ -79,6 +79,8 @@ import { RepoBrowser } from "./components/RepoBrowser";
 import { PropertiesView } from "./components/PropertiesView";
 import { ShelvesView } from "./components/ShelvesView";
 import { WcInfoView } from "./components/WcInfoView";
+import { openDiffSideInExternalApp } from "./lib/openDiffFile";
+import type { DiffSideOpenConfig } from "./components/DiffViewer";
 import { ActivityDrawer } from "./components/ActivityDrawer";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { GlobalProgressOverlay } from "./components/LoadingUI";
@@ -162,6 +164,7 @@ export default function App() {
   const [imageDiff, setImageDiff] = useState<ImageDiffData | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [ignoreWs, setIgnoreWs] = useState(false);
+  const [showFullFile, setShowFullFile] = useState(false);
 
   const [logTarget, setLogTarget] = useState<string>("");
   const [logHighlightRev, setLogHighlightRev] = useState<number | null>(null);
@@ -400,6 +403,7 @@ export default function App() {
         const [plat, cfg] = await Promise.all([api.getPlatform(), api.getConfig()]);
         setPlatform(plat);
         setConfig(cfg);
+        setShowFullFile(Boolean(cfg.settings.diffShowFullFile));
         try {
           const ver = await api.getSvnVersion(cfg.settings.svnBinaryPath);
           setSvnVersion(ver);
@@ -439,7 +443,7 @@ export default function App() {
   }, []);
 
   const loadDiffForEntry = useCallback(
-    async (wcPath: string, entry: StatusEntry | null, ws = ignoreWs) => {
+    async (wcPath: string, entry: StatusEntry | null, ws = ignoreWs, full = showFullFile) => {
       diffReqIdRef.current += 1;
       const reqId = diffReqIdRef.current;
       if (!entry || entry.isDir || entry.itemStatus === "unversioned" || entry.itemStatus === "ignored") {
@@ -457,7 +461,7 @@ export default function App() {
           setDiff(null);
         } else {
           setImageDiff(null);
-          const d = await api.diffWorking(wcPath, [entry.relPath], ws);
+          const d = await api.diffWorking(wcPath, [entry.relPath], ws, full);
           if (reqId !== diffReqIdRef.current) return;
           setDiff(d);
         }
@@ -471,7 +475,7 @@ export default function App() {
         }
       }
     },
-    [handleError, ignoreWs]
+    [handleError, ignoreWs, showFullFile]
   );
 
   const logPerfEvent = useCallback((line: string, durationMs?: number) => {
@@ -1283,6 +1287,13 @@ export default function App() {
     try {
       const updated = await api.updateSettings(next);
       setConfig(updated);
+      const nextFull = Boolean(updated.settings.diffShowFullFile);
+      if (nextFull !== showFullFile) {
+        setShowFullFile(nextFull);
+        if (activeWcPathRef.current && focusedEntryRef.current) {
+          void loadDiffForEntry(activeWcPathRef.current, focusedEntryRef.current, ignoreWs, nextFull);
+        }
+      }
       try {
         const ver = await api.getSvnVersion(next.svnBinaryPath);
         setSvnVersion(ver);
@@ -1293,6 +1304,22 @@ export default function App() {
       handleError(err);
     }
   };
+
+  const toggleDiffShowFullFile = useCallback(() => {
+    setShowFullFile((prev) => {
+      const next = !prev;
+      setConfig((curCfg) => {
+        if (!curCfg) return curCfg;
+        const nextSettings: AppSettings = { ...curCfg.settings, diffShowFullFile: next };
+        void api.updateSettings(nextSettings).catch(() => {});
+        return { ...curCfg, settings: nextSettings };
+      });
+      if (activeWcPathRef.current && focusedEntryRef.current) {
+        void loadDiffForEntry(activeWcPathRef.current, focusedEntryRef.current, ignoreWs, next);
+      }
+      return next;
+    });
+  }, [ignoreWs, loadDiffForEntry]);
 
   const toggleLang = () => {
     if (!config) return;
@@ -2561,6 +2588,52 @@ export default function App() {
   const repoBrowserInitialUrl =
     activeWcInfo?.url || activeWcBookmark?.url || activeWcInfo?.repoRoot || "";
 
+  const statusDiffOpenSideConfig: DiffSideOpenConfig | null = useMemo(() => {
+    if (!activeWcPath || !focusedEntry || focusedEntry.isDir) return null;
+    const leftAvailable =
+      focusedEntry.itemStatus !== "added" &&
+      focusedEntry.itemStatus !== "unversioned" &&
+      focusedEntry.itemStatus !== "ignored";
+    const rightAvailable =
+      focusedEntry.itemStatus !== "deleted" && focusedEntry.itemStatus !== "missing";
+    const fullTarget = joinPath(activeWcPath, focusedEntry.relPath);
+    const relPath = focusedEntry.relPath;
+    return {
+      leftLabel: dict.diff.oldSide,
+      rightLabel: dict.diff.newSide,
+      leftAvailable,
+      rightAvailable,
+      leftReadOnly: true,
+      rightReadOnly: false,
+      externalEditor: config?.settings.externalEditor,
+      onOpenSide: async (side, mode) => {
+        try {
+          await openDiffSideInExternalApp(
+            {
+              wcPath: activeWcPath,
+              target: fullTarget,
+              relPath,
+              revision: side === "left" ? "BASE" : null,
+            },
+            mode,
+            { platform, pickerTitle: dict.diff.openWithPickerTitle }
+          );
+        } catch (err) {
+          handleError(err, activeWcPath);
+        }
+      },
+    };
+  }, [
+    activeWcPath,
+    focusedEntry,
+    config?.settings.externalEditor,
+    dict.diff.oldSide,
+    dict.diff.newSide,
+    dict.diff.openWithPickerTitle,
+    platform,
+    handleError,
+  ]);
+
   return (
     <div className="app-shell">
       <Titlebar
@@ -2673,6 +2746,10 @@ export default function App() {
                   dict={dict}
                   target={logTarget || activeRepoUrl}
                   highlightRev={logHighlightRev}
+                  showFullFile={showFullFile}
+                  onToggleShowFullFile={toggleDiffShowFullFile}
+                  platform={platform}
+                  externalEditor={config?.settings.externalEditor}
                   onBranchFromRev={(rev) =>
                     setModal({ type: "branchTag", sourceUrl: logTarget || activeRepoUrl, revision: String(rev) })
                   }
@@ -2765,9 +2842,12 @@ export default function App() {
                     const next = !ignoreWs;
                     setIgnoreWs(next);
                     if (activeWcPath && focusedEntry) {
-                      void loadDiffForEntry(activeWcPath, focusedEntry, next);
+                      void loadDiffForEntry(activeWcPath, focusedEntry, next, showFullFile);
                     }
                   }}
+                  showFullFile={showFullFile}
+                  onToggleShowFullFile={toggleDiffShowFullFile}
+                  diffOpenSideConfig={statusDiffOpenSideConfig}
                   pristineOnDemand={activeWcInfo?.storePristine === false}
                   onRowContextMenu={openStatusContextMenu}
                   onQuickCommit={async (msg, paths) => {
@@ -2793,6 +2873,10 @@ export default function App() {
                   repoRoot={activeWcInfo?.repoRoot}
                   highlightRev={logHighlightRev}
                   canCompareWithWc={Boolean(activeWcPath && activeWcInfo)}
+                  showFullFile={showFullFile}
+                  onToggleShowFullFile={toggleDiffShowFullFile}
+                  platform={platform}
+                  externalEditor={config?.settings.externalEditor}
                   onComparePathWithWc={(logPath, rev) => {
                     const mapped = mapRepoPathToWcRelPath(logPath.path);
                     if (!mapped) {
@@ -3216,6 +3300,10 @@ export default function App() {
           relPath={modal.relPath}
           repoTargetUrl={modal.repoTargetUrl}
           initialRevision={modal.initialRevision}
+          showFullFile={showFullFile}
+          onToggleShowFullFile={toggleDiffShowFullFile}
+          platform={platform}
+          externalEditor={config?.settings.externalEditor}
           onError={handleError}
           onClose={() => setModal(null)}
         />

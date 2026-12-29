@@ -479,17 +479,33 @@ impl SvnClient {
         Ok(Self::to_output_result(stdout, stderr))
     }
 
+    pub fn build_diff_extensions(ignore_whitespace: bool, full_context: bool) -> Option<String> {
+        let mut parts: Vec<&str> = Vec::new();
+        if ignore_whitespace {
+            parts.push("-w");
+        }
+        if full_context {
+            parts.push("-U 999999");
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" "))
+        }
+    }
+
     pub async fn diff_working(
         &self,
         wc_path: &str,
         paths: &[String],
         ignore_whitespace: bool,
+        full_context: bool,
         auth: Option<&AuthOptions>,
     ) -> Result<DiffResult, SvnError> {
         let mut args = vec!["diff".to_string()];
-        if ignore_whitespace {
+        if let Some(ext) = Self::build_diff_extensions(ignore_whitespace, full_context) {
             args.push("-x".to_string());
-            args.push("-w".to_string());
+            args.push(ext);
         }
         if paths.is_empty() {
             args.push(wc_path.to_string());
@@ -513,6 +529,7 @@ impl SvnClient {
         rev2: Option<&str>,
         change_rev: Option<i64>,
         ignore_whitespace: bool,
+        full_context: bool,
         auth: Option<&AuthOptions>,
     ) -> Result<DiffResult, SvnError> {
         let mut args = vec!["diff".to_string()];
@@ -523,9 +540,9 @@ impl SvnClient {
             args.push("-r".to_string());
             args.push(format!("{}:{}", r1.trim(), r2.trim()));
         }
-        if ignore_whitespace {
+        if let Some(ext) = Self::build_diff_extensions(ignore_whitespace, full_context) {
             args.push("-x".to_string());
-            args.push("-w".to_string());
+            args.push(ext);
         }
         args.push(target.to_string());
 
@@ -651,6 +668,7 @@ impl SvnClient {
         revision: &str,
         repo_target_url: Option<&str>,
         ignore_whitespace: bool,
+        full_context: bool,
         auth: Option<&AuthOptions>,
     ) -> Result<CompareRevisionResult, SvnError> {
         let rev = Self::normalize_revision_arg(revision)?;
@@ -879,6 +897,7 @@ impl SvnClient {
             &format!("{} ({})", rel_path, rev_display),
             &format!("{} (working copy)", rel_path),
             ignore_whitespace,
+            full_context,
         );
         let status = if diff.files.is_empty() {
             "identical"
@@ -898,6 +917,144 @@ impl SvnClient {
             new_bytes: Some(new_len),
             note: None,
         })
+    }
+
+    pub fn build_snapshot_filename(rel_path: &str, normalized_rev: &str) -> String {
+        let normalized_path = rel_path.replace('\\', "/");
+        let raw_name = normalized_path
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("file");
+        let sanitized_name: String = raw_name
+            .chars()
+            .map(|c| match c {
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => '_',
+                _ => c,
+            })
+            .collect();
+        let rev_tag = if normalized_rev.chars().all(|c| c.is_ascii_digit()) {
+            format!("r{}", normalized_rev)
+        } else {
+            let safe_rev: String = normalized_rev
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            if safe_rev.is_empty() {
+                "rev".to_string()
+            } else {
+                safe_rev
+            }
+        };
+
+        // Keep original file extension at the end so macOS LaunchServices / Windows ShellExecute / IDEs detect file type properly.
+        if let Some(dot_idx) = sanitized_name.rfind('.') {
+            if dot_idx > 0 && dot_idx + 1 < sanitized_name.len() {
+                let stem = &sanitized_name[..dot_idx];
+                let ext = &sanitized_name[dot_idx + 1..];
+                return format!("{}.{}.{}", stem, rev_tag, ext);
+            }
+        }
+        format!("{}.{}", sanitized_name, rev_tag)
+    }
+
+    /// Resolves either a local working-copy file or materializes an SVN revision snapshot
+    /// (`svn cat -r REV`) into a read-only temporary file preserving the original extension,
+    /// ready to be opened in an external editor or application.
+    pub async fn materialize_file(
+        &self,
+        wc_path: Option<&str>,
+        target: &str,
+        rel_path: &str,
+        revision: Option<&str>,
+        auth: Option<&AuthOptions>,
+    ) -> Result<String, SvnError> {
+        let rev_opt = revision
+            .map(|r| r.trim())
+            .filter(|r| !r.is_empty() && !r.eq_ignore_ascii_case("WORKING"));
+
+        if rev_opt.is_none() {
+            let local_path = if !target.contains("://") && Path::new(target).is_absolute() {
+                PathBuf::from(target)
+            } else if let Some(wc) = wc_path {
+                Path::new(wc).join(rel_path)
+            } else {
+                PathBuf::from(target)
+            };
+            if !local_path.is_file() {
+                return Err(SvnError::Io {
+                    message: format!("File does not exist on disk: {}", local_path.display()),
+                });
+            }
+            return Ok(local_path.to_string_lossy().to_string());
+        }
+
+        let rev = Self::normalize_revision_arg(rev_opt.unwrap())?;
+        let is_numeric_rev = rev.chars().all(|c| c.is_ascii_digit());
+        let trimmed_target = target.trim();
+        let cat_target = if trimmed_target.contains("://") && is_numeric_rev {
+            format!("{}@{}", trimmed_target, rev)
+        } else if !trimmed_target.is_empty() {
+            trimmed_target.to_string()
+        } else if let Some(wc) = wc_path {
+            Self::resolve_target_path(wc, rel_path)
+        } else {
+            rel_path.to_string()
+        };
+
+        let out = self
+            .runner
+            .run_bytes(
+                vec![
+                    "cat".to_string(),
+                    "-r".to_string(),
+                    rev.clone(),
+                    cat_target,
+                ],
+                auth,
+                wc_path,
+                None,
+                false,
+            )
+            .await?;
+
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        trimmed_target.hash(&mut hasher);
+        rel_path.hash(&mut hasher);
+        rev.hash(&mut hasher);
+        let dir_hash = format!("{:016x}", hasher.finish());
+
+        let snapshot_dir = std::env::temp_dir()
+            .join("anchorsvn-preview")
+            .join(dir_hash);
+        std::fs::create_dir_all(&snapshot_dir)?;
+
+        let file_name = Self::build_snapshot_filename(rel_path, &rev);
+        let snapshot_path = snapshot_dir.join(file_name);
+
+        // If an older read-only snapshot exists here, clear read-only before overwriting.
+        if snapshot_path.exists() {
+            if let Ok(meta) = std::fs::metadata(&snapshot_path) {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(&snapshot_path, perms);
+                }
+            }
+        }
+
+        tokio::fs::write(&snapshot_path, &out.stdout).await?;
+
+        // Mark historical snapshot read-only so external editors do not mislead users into editing it.
+        if let Ok(meta) = std::fs::metadata(&snapshot_path) {
+            let mut perms = meta.permissions();
+            perms.set_readonly(true);
+            let _ = std::fs::set_permissions(&snapshot_path, perms);
+        }
+
+        Ok(snapshot_path.to_string_lossy().to_string())
     }
 
     pub async fn log(
@@ -1677,5 +1834,42 @@ mod tests {
         assert!(SvnClient::normalize_revision_arg("-r 1").is_err());
         assert!(SvnClient::normalize_revision_arg("rabc").is_err());
         assert!(SvnClient::normalize_revision_arg("12; rm -rf /").is_err());
+    }
+
+    #[test]
+    fn builds_diff_extensions_for_whitespace_and_full_context() {
+        assert_eq!(SvnClient::build_diff_extensions(false, false), None);
+        assert_eq!(
+            SvnClient::build_diff_extensions(true, false).as_deref(),
+            Some("-w")
+        );
+        assert_eq!(
+            SvnClient::build_diff_extensions(false, true).as_deref(),
+            Some("-U 999999")
+        );
+        assert_eq!(
+            SvnClient::build_diff_extensions(true, true).as_deref(),
+            Some("-w -U 999999")
+        );
+    }
+
+    #[test]
+    fn builds_extension_preserving_snapshot_filenames() {
+        assert_eq!(
+            SvnClient::build_snapshot_filename("src/components/DiffViewer.tsx", "BASE"),
+            "DiffViewer.BASE.tsx"
+        );
+        assert_eq!(
+            SvnClient::build_snapshot_filename("assets/logo.png", "1234"),
+            "logo.r1234.png"
+        );
+        assert_eq!(
+            SvnClient::build_snapshot_filename("Makefile", "42"),
+            "Makefile.r42"
+        );
+        assert_eq!(
+            SvnClient::build_snapshot_filename(".gitignore", "PREV"),
+            ".gitignore.PREV"
+        );
     }
 }
