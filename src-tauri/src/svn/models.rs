@@ -327,11 +327,12 @@ pub struct CheckoutOptions {
     pub auth: Option<AuthOptions>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeOptions {
     pub wc_path: String,
-    pub mode: String, // "range" | "reintegrate" | "two-tree"
+    /// "reintegrate" merges everything still eligible; "range" | "two-tree"
+    pub mode: String,
     pub source_url: Option<String>,
     pub source_rev_range: Option<String>,
     pub url1: Option<String>,
@@ -342,8 +343,77 @@ pub struct MergeOptions {
     pub dry_run: bool,
     #[serde(default)]
     pub ignore_ancestry: bool,
+    /// Undo the revisions in `source_rev_range` instead of applying them
+    #[serde(default)]
+    pub reverse: bool,
+    /// Only update svn:mergeinfo, leaving files untouched
+    #[serde(default)]
+    pub record_only: bool,
+    #[serde(default)]
+    pub force: bool,
+    #[serde(default)]
+    pub allow_mixed_revisions: bool,
+    /// "infinity" | "immediates" | "files" | "empty"; None follows the working copy depth
+    pub depth: Option<String>,
+    /// "change" | "all"
+    pub whitespace: Option<String>,
+    #[serde(default)]
+    pub ignore_eol: bool,
     pub accept: Option<String>,
     pub auth: Option<AuthOptions>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeChange {
+    /// Path relative to the working copy root ("." for the root itself)
+    pub path: String,
+    /// "added" | "deleted" | "updated" | "merged" | "replaced" | "existed" | "props" | "mergeinfo" | "skipped" | "conflicted"
+    pub action: String,
+    pub text_conflict: bool,
+    pub prop_conflict: bool,
+    pub tree_conflict: bool,
+    pub props_changed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeResult {
+    pub stdout: String,
+    pub stderr: String,
+    pub changes: Vec<MergeChange>,
+    /// Paths that still need resolving (for a dry run: paths that would conflict)
+    pub conflicts: Vec<String>,
+    /// svn stopped at a conflicting range and left later ranges unmerged
+    pub interrupted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergePreflight {
+    pub wc_url: String,
+    pub min_revision: i64,
+    pub max_revision: i64,
+    pub mixed_revisions: bool,
+    /// The repository has newer commits on this branch than the working copy
+    pub behind_head: bool,
+    pub modified_count: usize,
+    pub conflicted_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeInfoRev {
+    pub revision: i64,
+    /// Merged into only part of the target tree
+    pub partial: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeInfoResult {
+    pub eligible: Vec<MergeInfoRev>,
+    pub merged: Vec<MergeInfoRev>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

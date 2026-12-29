@@ -184,6 +184,21 @@ impl SvnRunner {
         task_id: Option<String>,
         stream_stdout_activity: bool,
     ) -> Result<RawOutput, SvnError> {
+        self.run_bytes_tolerating(base_args, auth, cwd, task_id, stream_stdout_activity, &[])
+            .await
+    }
+
+    /// Like [`run_bytes`](Self::run_bytes), but a failure whose stderr contains one of
+    /// `tolerated` error codes still returns the captured output with its exit code.
+    async fn run_bytes_tolerating(
+        &self,
+        base_args: Vec<String>,
+        auth: Option<&AuthOptions>,
+        cwd: Option<&str>,
+        task_id: Option<String>,
+        stream_stdout_activity: bool,
+        tolerated: &[&str],
+    ) -> Result<RawOutput, SvnError> {
         let no_auth_cache = auth.map(|a| a.no_auth_cache).unwrap_or(false);
         let has_explicit_password = auth
             .and_then(|a| a.password.as_deref())
@@ -191,7 +206,14 @@ impl SvnRunner {
             .unwrap_or(false);
 
         match self
-            .run_bytes_once(&base_args, auth, cwd, task_id.clone(), stream_stdout_activity)
+            .run_bytes_once(
+                &base_args,
+                auth,
+                cwd,
+                task_id.clone(),
+                stream_stdout_activity,
+                tolerated,
+            )
             .await
         {
             Ok(output) => {
@@ -252,6 +274,7 @@ impl SvnRunner {
                                 cwd,
                                 task_id,
                                 stream_stdout_activity,
+                                tolerated,
                             )
                             .await
                         {
@@ -289,6 +312,7 @@ impl SvnRunner {
         cwd: Option<&str>,
         task_id: Option<String>,
         stream_stdout_activity: bool,
+        tolerated: &[&str],
     ) -> Result<RawOutput, SvnError> {
         let mut args = base_args.to_vec();
         if !args.iter().any(|a| a == "--non-interactive") {
@@ -514,7 +538,7 @@ impl SvnRunner {
             });
         }
 
-        if !success {
+        if !success && !tolerated.iter().any(|code| stderr_text.contains(code)) {
             return Err(SvnError::classify_stderr(exit_code, &stderr_text, display_cmd));
         }
 
@@ -539,6 +563,18 @@ impl SvnRunner {
             .await?;
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         Ok((stdout, out.stderr))
+    }
+
+    pub async fn run_streaming_tolerating(
+        &self,
+        args: Vec<String>,
+        auth: Option<&AuthOptions>,
+        cwd: Option<&str>,
+        task_id: Option<String>,
+        tolerated: &[&str],
+    ) -> Result<RawOutput, SvnError> {
+        self.run_bytes_tolerating(args, auth, cwd, task_id, true, tolerated)
+            .await
     }
 }
 

@@ -289,15 +289,8 @@ async fn end_to_end_svn_1_15_features() {
                 wc_path: wc32_s.clone(),
                 mode: "reintegrate".to_string(),
                 source_url: Some(branch_url.clone()),
-                source_rev_range: None,
-                url1: None,
-                rev1: None,
-                url2: None,
-                rev2: None,
                 dry_run: true,
-                ignore_ancestry: false,
-                accept: None,
-                auth: None,
+                ..Default::default()
             },
             None,
         )
@@ -311,15 +304,8 @@ async fn end_to_end_svn_1_15_features() {
                 wc_path: wc32_s.clone(),
                 mode: "reintegrate".to_string(),
                 source_url: Some(branch_url.clone()),
-                source_rev_range: None,
-                url1: None,
-                rev1: None,
-                url2: None,
-                rev2: None,
                 dry_run: false,
-                ignore_ancestry: false,
-                accept: None,
-                auth: None,
+                ..Default::default()
             },
             None,
         )

@@ -11,8 +11,9 @@ use crate::svn::discovery::{discover_svn_binary, list_detected_svn_binaries, pro
 use crate::svn::models::{
     AppConfig, AppSettings, AuthOptions, BlameLine, BookmarkGroup, CheckoutOptions, CleanupOptions,
     CommandOutputResult, CompareRevisionResult, ConflictFileInspection, DiffResult,
-    DiffSummaryResult, ImageDiffData, LogEntry, MergeOptions, PropertyItem, RepoBookmark,
-    RepoEntry, ShelfItem, StatusEntry, SvnVersionInfo, WcDiskStats, WcInfo, WorkingCopyBookmark,
+    DiffSummaryResult, ImageDiffData, LogEntry, MergeInfoResult, MergeOptions, MergePreflight,
+    MergeResult, PropertyItem, RepoBookmark, RepoEntry, ShelfItem, StatusEntry, SvnVersionInfo,
+    WcDiskStats, WcInfo, WorkingCopyBookmark,
 };
 
 #[tauri::command]
@@ -794,9 +795,32 @@ pub async fn svn_merge(
     state: State<'_, AppState>,
     options: MergeOptions,
     task_id: Option<String>,
-) -> Result<CommandOutputResult, SvnError> {
+) -> Result<MergeResult, SvnError> {
     let client = state.client(&app)?;
     client.merge(&options, task_id).await
+}
+
+#[tauri::command]
+pub async fn svn_merge_preflight(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    wc_path: String,
+    auth: Option<AuthOptions>,
+) -> Result<MergePreflight, SvnError> {
+    let client = state.client(&app)?;
+    client.merge_preflight(&wc_path, auth.as_ref()).await
+}
+
+#[tauri::command]
+pub async fn svn_mergeinfo(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source_url: String,
+    wc_path: String,
+    auth: Option<AuthOptions>,
+) -> Result<MergeInfoResult, SvnError> {
+    let client = state.client(&app)?;
+    client.mergeinfo(&source_url, &wc_path, auth.as_ref()).await
 }
 
 #[tauri::command]

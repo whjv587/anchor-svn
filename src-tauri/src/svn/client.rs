@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -11,19 +12,78 @@ use crate::diff_engine::{
 };
 use crate::error::SvnError;
 use crate::svn::discovery::{discover_svnadmin_sibling, probe_svn_version};
+use crate::svn::merge::{
+    build_merge_args, parse_merge_output, parse_mergeinfo_revs, with_peg,
+};
 use crate::svn::models::{
     AuthOptions, BlameLine, CheckoutOptions, CleanupOptions, CommandOutputResult,
     CompareRevisionResult, ConflictFileInspection, DiffFile, DiffResult, DiffSummaryEntry,
-    DiffSummaryResult, ImageDiffData, LogEntry, MergeOptions, PropertyItem, RepoEntry, StatusEntry,
-    SvnVersionInfo, WcDiskStats, WcInfo,
+    DiffSummaryResult, ImageDiffData, LogEntry, MergeInfoResult, MergeOptions, MergePreflight,
+    MergeResult, PropertyItem, RepoEntry, StatusEntry, SvnVersionInfo, WcDiskStats, WcInfo,
 };
 use crate::svn::runner::SvnRunner;
 use crate::svn::xml_parser::{
     parse_blame_xml, parse_diff_summarize_xml, parse_info_xml, parse_list_xml, parse_log_xml,
-    parse_proplist_xml, parse_status_xml,
+    parse_proplist_xml, parse_status_xml, parse_status_xml_with_root,
 };
 
 const MAX_IMAGE_DIFF_BYTES: usize = 10 * 1024 * 1024;
+
+fn is_conflicted(e: &StatusEntry) -> bool {
+    e.tree_conflicted || e.item_status == "conflicted" || e.props_status == "conflicted"
+}
+
+/// Splits off the working copy root ("."), which recursive commands would expand to everything.
+fn split_root(paths: &[String]) -> (bool, Vec<String>) {
+    let rest: Vec<String> = paths.iter().filter(|p| p.as_str() != ".").cloned().collect();
+    (rest.len() != paths.len(), rest)
+}
+
+/// `svn commit DIR` also commits every change below DIR. When the user picked a directory for its
+/// own property change but left out something beneath it, returns the explicit target list to use
+/// with `--depth empty`; otherwise `None`.
+fn plan_shallow_commit(paths: &[String], changes: &[StatusEntry]) -> Option<Vec<String>> {
+    let selected: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let is_below = |path: &str, dir: &str| {
+        dir == "." && path != "."
+            || path
+                .strip_prefix(dir)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    let is_new = |e: &StatusEntry| matches!(e.item_status.as_str(), "added" | "replaced");
+
+    let new_dirs: Vec<&str> = changes
+        .iter()
+        .filter(|e| is_new(e) && selected.contains(e.rel_path.as_str()))
+        .map(|e| e.rel_path.as_str())
+        .collect();
+    let included = |path: &str| {
+        selected.contains(path) || new_dirs.iter().any(|dir| is_below(path, dir))
+    };
+
+    let leaves_something_out = changes
+        .iter()
+        .filter(|d| {
+            d.is_dir && d.item_status == "normal" && selected.contains(d.rel_path.as_str())
+        })
+        .any(|d| {
+            changes
+                .iter()
+                .any(|e| is_below(&e.rel_path, &d.rel_path) && !included(&e.rel_path))
+        });
+    if !leaves_something_out {
+        return None;
+    }
+
+    let mut targets = paths.to_vec();
+    targets.extend(
+        changes
+            .iter()
+            .filter(|e| !selected.contains(e.rel_path.as_str()) && included(&e.rel_path))
+            .map(|e| e.rel_path.clone()),
+    );
+    Some(targets)
+}
 
 #[derive(Clone)]
 pub struct SvnClient {
@@ -312,6 +372,16 @@ impl SvnClient {
         auth: Option<&AuthOptions>,
         task_id: Option<String>,
     ) -> Result<CommandOutputResult, SvnError> {
+        let includes_dir = paths
+            .iter()
+            .any(|p| Path::new(&Self::resolve_target_path(wc_path, p)).is_dir());
+        let shallow_targets = if includes_dir {
+            let changes = self.status(wc_path, false, false, false, None).await?;
+            plan_shallow_commit(paths, &changes)
+        } else {
+            None
+        };
+
         let msg_file = self.write_temp_message(message)?;
         let mut args = vec![
             "commit".to_string(),
@@ -330,6 +400,11 @@ impl SvnClient {
                 args.push(c.to_string());
             }
         }
+        if shallow_targets.is_some() {
+            args.push("--depth".to_string());
+            args.push("empty".to_string());
+        }
+        let paths = shallow_targets.as_deref().unwrap_or(paths);
         if paths.is_empty() {
             args.push(wc_path.to_string());
         } else {
@@ -354,6 +429,26 @@ impl SvnClient {
         recursive: bool,
         auth: Option<&AuthOptions>,
     ) -> Result<CommandOutputResult, SvnError> {
+        let (has_root, rest) = split_root(paths);
+        let mut root_stdout = String::new();
+        if has_root {
+            let args = vec![
+                "revert".to_string(),
+                "--depth".to_string(),
+                "empty".to_string(),
+                wc_path.to_string(),
+            ];
+            let (stdout, stderr) = self
+                .runner
+                .run_text(args, auth, Some(wc_path), None, true)
+                .await?;
+            if rest.is_empty() {
+                return Ok(Self::to_output_result(stdout, stderr));
+            }
+            root_stdout = stdout;
+        }
+        let paths = rest.as_slice();
+
         let mut args = vec!["revert".to_string()];
         if recursive {
             args.push("-R".to_string());
@@ -369,7 +464,7 @@ impl SvnClient {
             .runner
             .run_text(args, auth, Some(wc_path), None, true)
             .await?;
-        Ok(Self::to_output_result(stdout, stderr))
+        Ok(Self::to_output_result(root_stdout + &stdout, stderr))
     }
 
     pub async fn add(
@@ -1218,10 +1313,10 @@ impl SvnClient {
                         continue;
                     }
                     let rel = st.rel_path.replace('\\', "/");
-                    let full_target = if let Some(u) = target_url.as_deref() {
-                        format!("{}/{}", u, rel.trim_start_matches('/'))
-                    } else {
-                        st.path.clone()
+                    let full_target = match target_url.as_deref() {
+                        Some(u) if rel == "." => u.to_string(),
+                        Some(u) => format!("{}/{}", u, rel.trim_start_matches('/')),
+                        None => st.path.clone(),
                     };
                     entries.push(DiffSummaryEntry {
                         path: rel,
@@ -2013,65 +2108,138 @@ impl SvnClient {
         &self,
         options: &MergeOptions,
         task_id: Option<String>,
-    ) -> Result<CommandOutputResult, SvnError> {
-        let mut args = vec!["merge".to_string()];
-        if options.dry_run {
-            args.push("--dry-run".to_string());
-        }
-        if options.ignore_ancestry {
-            args.push("--ignore-ancestry".to_string());
-        }
-        if let Some(accept) = &options.accept {
-            let a = accept.trim();
-            if !a.is_empty() && a != "postpone" {
-                args.push("--accept".to_string());
-                args.push(a.to_string());
-            }
-        }
+    ) -> Result<MergeResult, SvnError> {
+        let args = build_merge_args(options)?;
+        let command = SvnRunner::redact_args(&args);
+        let wc_path = options.wc_path.as_str();
 
-        match options.mode.as_str() {
-            "range" => {
-                if let Some(range) = &options.source_rev_range {
-                    let r = range.trim();
-                    if !r.is_empty() {
-                        args.push("-c".to_string());
-                        args.push(r.to_string());
-                    }
-                }
-                if let Some(src) = &options.source_url {
-                    args.push(src.trim().to_string());
-                }
-                args.push(options.wc_path.clone());
-            }
-            "two-tree" => {
-                let u1 = options.url1.as_deref().unwrap_or("").trim();
-                let r1 = options.rev1.as_deref().unwrap_or("HEAD").trim();
-                let u2 = options.url2.as_deref().unwrap_or("").trim();
-                let r2 = options.rev2.as_deref().unwrap_or("HEAD").trim();
-                args.push(format!("{}@{}", u1, r1));
-                args.push(format!("{}@{}", u2, r2));
-                args.push(options.wc_path.clone());
-            }
-            _ => {
-                // "reintegrate" / automatic sync merge
-                if let Some(src) = &options.source_url {
-                    args.push(src.trim().to_string());
-                }
-                args.push(options.wc_path.clone());
-            }
-        }
-
-        let (stdout, stderr) = self
+        // These two codes mean the working copy was changed but conflicts remain: E155015 when
+        // svn stopped before later ranges, E155027 when `--accept` cannot settle a tree conflict.
+        let out = self
             .runner
-            .run_text(
+            .run_streaming_tolerating(
                 args,
                 options.auth.as_ref(),
-                Some(&options.wc_path),
+                Some(wc_path),
                 task_id,
-                true,
+                &["E155015", "E155027"],
             )
             .await?;
-        Ok(Self::to_output_result(stdout, stderr))
+
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        let changes = parse_merge_output(&stdout, wc_path);
+        let failed = out.exit_code != Some(0);
+
+        // `--accept` may have settled conflicts that the notifications still list as "C".
+        let conflicts: Vec<String> = if options.dry_run {
+            changes
+                .iter()
+                .filter(|c| c.action == "conflicted")
+                .map(|c| c.path.clone())
+                .collect()
+        } else {
+            self.status(wc_path, false, false, false, None)
+                .await?
+                .into_iter()
+                .filter(is_conflicted)
+                .map(|e| e.rel_path)
+                .collect()
+        };
+
+        if failed && changes.is_empty() {
+            return Err(SvnError::classify_stderr(out.exit_code, &out.stderr, command));
+        }
+
+        Ok(MergeResult {
+            interrupted: failed && out.stderr.contains("E155015"),
+            stdout,
+            stderr: out.stderr,
+            changes,
+            conflicts,
+        })
+    }
+
+    /// Collects what a user should know before merging into `wc_path`.
+    pub async fn merge_preflight(
+        &self,
+        wc_path: &str,
+        auth: Option<&AuthOptions>,
+    ) -> Result<MergePreflight, SvnError> {
+        let status_args = vec![
+            "status".to_string(),
+            "--xml".to_string(),
+            "-v".to_string(),
+            "-q".to_string(),
+            wc_path.to_string(),
+        ];
+        let info = self.info(wc_path, None, auth).await?;
+        let (xml, _) = self
+            .runner
+            .run_text(status_args, auth, None, None, false)
+            .await?;
+        let entries = parse_status_xml_with_root(&xml, Path::new(wc_path))?;
+
+        let mut min_revision = i64::MAX;
+        let mut max_revision = 0;
+        let mut modified_count = 0;
+        let mut conflicted_count = 0;
+        for e in &entries {
+            if is_conflicted(e) {
+                conflicted_count += 1;
+            } else if matches!(
+                e.item_status.as_str(),
+                "modified" | "added" | "deleted" | "replaced" | "missing"
+            ) || e.props_status == "modified"
+            {
+                modified_count += 1;
+            }
+            if let Some(rev) = e.revision.filter(|r| *r >= 0) {
+                if !matches!(e.item_status.as_str(), "added" | "external") && !e.copied {
+                    min_revision = min_revision.min(rev);
+                    max_revision = max_revision.max(rev);
+                }
+            }
+        }
+        if min_revision == i64::MAX {
+            min_revision = info.revision;
+            max_revision = info.revision;
+        }
+
+        let remote = self.info(&with_peg(&info.url), Some("HEAD"), auth).await?;
+        Ok(MergePreflight {
+            wc_url: info.url,
+            min_revision,
+            max_revision,
+            mixed_revisions: min_revision != max_revision,
+            behind_head: remote.last_changed_rev > min_revision,
+            modified_count,
+            conflicted_count,
+        })
+    }
+
+    /// Lists which revisions of `source_url` are already merged into `wc_path` and which are not,
+    /// taking uncommitted merges in the working copy into account.
+    pub async fn mergeinfo(
+        &self,
+        source_url: &str,
+        wc_path: &str,
+        auth: Option<&AuthOptions>,
+    ) -> Result<MergeInfoResult, SvnError> {
+        let query = |which: &str| {
+            let args = vec![
+                "mergeinfo".to_string(),
+                "--show-revs".to_string(),
+                which.to_string(),
+                with_peg(source_url),
+                wc_path.to_string(),
+            ];
+            async move { self.runner.run_text(args, auth, None, None, false).await }
+        };
+        let (eligible, merged) = tokio::try_join!(query("eligible"), query("merged"))?;
+        Ok(MergeInfoResult {
+            eligible: parse_mergeinfo_revs(&eligible.0),
+            merged: parse_mergeinfo_revs(&merged.0),
+        })
     }
 
     pub async fn cleanup(&self, options: &CleanupOptions) -> Result<CommandOutputResult, SvnError> {
@@ -2153,19 +2321,29 @@ impl SvnClient {
         paths: &[String],
         auth: Option<&AuthOptions>,
     ) -> Result<String, SvnError> {
-        let mut args = vec!["diff".to_string()];
-        if paths.is_empty() {
-            args.push(".".to_string());
-        } else {
-            for p in paths {
-                args.push(p.clone());
+        let (has_root, rest) = split_root(paths);
+        let mut text = String::new();
+        if paths.is_empty() || !rest.is_empty() {
+            let mut args = vec!["diff".to_string()];
+            if rest.is_empty() {
+                args.push(".".to_string());
             }
+            args.extend(rest);
+            text = self
+                .runner
+                .run_text(args, auth, Some(wc_path), None, false)
+                .await?
+                .0;
         }
-        let (stdout, _) = self
-            .runner
-            .run_text(args, auth, Some(wc_path), None, false)
-            .await?;
-        Ok(stdout)
+        if has_root {
+            let args = ["diff", "--depth", "empty", "."].map(String::from).to_vec();
+            text += &self
+                .runner
+                .run_text(args, auth, Some(wc_path), None, false)
+                .await?
+                .0;
+        }
+        Ok(text)
     }
 
     pub async fn create_patch(

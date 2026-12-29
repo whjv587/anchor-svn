@@ -130,7 +130,23 @@ pub fn parse_info_xml(xml: &str) -> Result<Vec<WcInfo>, SvnError> {
     Ok(entries)
 }
 
+/// The working copy root is listed (as ".") only when it carries local changes, such as the
+/// `svn:mergeinfo` written by a merge; it must be committed along with the merged files.
 pub fn parse_status_xml(xml: &str, wc_root: &Path) -> Result<Vec<StatusEntry>, SvnError> {
+    let mut entries = parse_status_xml_with_root(xml, wc_root)?;
+    entries.retain(|e| {
+        e.rel_path != "."
+            || e.tree_conflicted
+            || e.item_status == "conflicted"
+            || !matches!(e.props_status.as_str(), "none" | "normal")
+    });
+    Ok(entries)
+}
+
+pub fn parse_status_xml_with_root(
+    xml: &str,
+    wc_root: &Path,
+) -> Result<Vec<StatusEntry>, SvnError> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut entries = Vec::new();
@@ -289,10 +305,11 @@ pub fn parse_status_xml(xml: &str, wc_root: &Path) -> Result<Vec<StatusEntry>, S
                 let tag = e.name();
                 match tag.as_ref() {
                     b"entry" => {
-                        if let Some(entry) = cur.take() {
-                            if !entry.rel_path.is_empty() && entry.rel_path != "." {
-                                entries.push(entry);
+                        if let Some(mut entry) = cur.take() {
+                            if entry.rel_path.is_empty() {
+                                entry.rel_path = ".".to_string();
                             }
+                            entries.push(entry);
                         }
                     }
                     b"changelist" => current_changelist = None,
