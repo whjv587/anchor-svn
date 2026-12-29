@@ -644,11 +644,46 @@ export function DiffViewer({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [navIndex.totalDiffBlocks, navIndex.totalConflictBlocks, jumpDiff, jumpConflict]);
 
+  const hasTextDiffContent = Boolean(diff && diff.files.length > 0);
+
+  const oneSideBanner = useMemo(() => {
+    if (loading || !compareContext) return null;
+    if (compareContext.status === "missing_in_revision" && (hasTextDiffContent || imageDiff)) {
+      return {
+        tone: "added" as const,
+        text: fmt(dict.compare.missingInRevBanner, {
+          left: leftSideDisplay,
+          right: rightSideDisplay,
+        }),
+      };
+    }
+    if (
+      (compareContext.status === "missing_in_right" || compareContext.status === "missing_in_wc") &&
+      (hasTextDiffContent || imageDiff)
+    ) {
+      return {
+        tone: "deleted" as const,
+        text: fmt(dict.compare.missingInRightBanner, {
+          left: leftSideDisplay,
+          right: rightSideDisplay,
+        }),
+      };
+    }
+    return null;
+  }, [loading, compareContext, hasTextDiffContent, imageDiff, dict.compare, leftSideDisplay, rightSideDisplay]);
+
   const renderCompareStatusCard = () => {
     if (!compareContext) return null;
     const { status, revision, oldBytes, newBytes, note } = compareContext;
     if (status === "ok") return null;
     if ((status === "binary_diff" || status === "binary_identical") && imageDiff) {
+      return null;
+    }
+    // When one side exists and we have full text diff or image preview, show the banner + full diff instead of hiding content behind a card!
+    if (
+      (status === "missing_in_revision" || status === "missing_in_right" || status === "missing_in_wc") &&
+      (hasTextDiffContent || imageDiff)
+    ) {
       return null;
     }
 
@@ -659,7 +694,31 @@ export function DiffViewer({
             <CheckCircle2 size={22} />
           </div>
           <strong>{dict.compare.identicalTitle}</strong>
-          <p>{fmt(dict.compare.identicalDesc, { rev: revision })}</p>
+          <p>
+            {fmt(dict.compare.identicalDesc, {
+              left: leftSideDisplay,
+              right: rightSideDisplay,
+              rev: revision,
+            })}
+          </p>
+        </div>
+      );
+    }
+
+    if (status === "missing_in_both") {
+      return (
+        <div className="compare-status-card warn">
+          <div className="compare-status-icon">
+            <AlertTriangle size={22} />
+          </div>
+          <strong>{dict.compare.missingInBothTitle}</strong>
+          <p>
+            {fmt(dict.compare.missingInBothDesc, {
+              left: leftSideDisplay,
+              right: rightSideDisplay,
+            })}
+          </p>
+          {note && <code className="compare-status-note mono">{note}</code>}
         </div>
       );
     }
@@ -670,8 +729,26 @@ export function DiffViewer({
           <div className="compare-status-icon">
             <AlertTriangle size={22} />
           </div>
-          <strong>{fmt(dict.compare.missingInRevTitle, { rev: revision })}</strong>
-          <p>{fmt(dict.compare.missingInRevDesc, { rev: revision })}</p>
+          <strong>{fmt(dict.compare.missingInRevTitle, { rev: leftSideDisplay })}</strong>
+          <p>{fmt(dict.compare.missingInRevDesc, { rev: leftSideDisplay })}</p>
+          {note && <code className="compare-status-note mono">{note}</code>}
+        </div>
+      );
+    }
+
+    if (status === "missing_in_right") {
+      return (
+        <div className="compare-status-card warn">
+          <div className="compare-status-icon">
+            <FileWarning size={22} />
+          </div>
+          <strong>{fmt(dict.compare.missingInRightTitle, { right: rightSideDisplay })}</strong>
+          <p>
+            {fmt(dict.compare.missingInRightDesc, {
+              left: leftSideDisplay,
+              right: rightSideDisplay,
+            })}
+          </p>
           {note && <code className="compare-status-note mono">{note}</code>}
         </div>
       );
@@ -711,6 +788,8 @@ export function DiffViewer({
           <strong>{dict.compare.binaryIdenticalTitle}</strong>
           <p>
             {fmt(dict.compare.binaryIdenticalDesc, {
+              left: leftSideDisplay,
+              right: rightSideDisplay,
               rev: revision,
               size: newBytes != null ? formatBytes(newBytes) : "—",
             })}
@@ -727,6 +806,8 @@ export function DiffViewer({
         <strong>{dict.compare.binaryDiffTitle}</strong>
         <p>
           {fmt(dict.compare.binaryDiffDesc, {
+            left: leftSideDisplay,
+            right: rightSideDisplay,
             rev: revision,
             oldSize: oldBytes != null ? formatBytes(oldBytes) : "—",
             newSize: newBytes != null ? formatBytes(newBytes) : "—",
@@ -940,6 +1021,13 @@ export function DiffViewer({
             <strong>{rightSideDisplay}</strong>
             <span className="diff-compare-tag">{dict.diff.rightPrefix}</span>
           </div>
+        </div>
+      )}
+
+      {oneSideBanner && (
+        <div className={`diff-banner ${oneSideBanner.tone}`}>
+          <Info size={13} />
+          <span>{oneSideBanner.text}</span>
         </div>
       )}
 

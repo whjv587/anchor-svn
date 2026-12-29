@@ -4,6 +4,7 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   GitBranch,
+  GitCompare,
   GitMerge,
   Globe,
   Moon,
@@ -45,6 +46,7 @@ interface TitlebarProps {
   onBranchTag: () => void;
   onMerge: () => void;
   onSwitch: () => void;
+  onCompareRevs: () => void;
   onCleanup: () => void;
   onToggleActivity: () => void;
   onToggleLang: () => void;
@@ -77,6 +79,7 @@ export function Titlebar({
   onBranchTag,
   onMerge,
   onSwitch,
+  onCompareRevs,
   onCleanup,
   onToggleActivity,
   onToggleLang,
@@ -186,6 +189,10 @@ export function Titlebar({
             <button className="tb-btn" onClick={onSwitch} disabled={busy || !activeWcInfo} title={dict.toolbar.switch}>
               {activeOpKind === "switch" || activeOpKind === "relocate" ? <Spinner size={14} /> : <Repeat size={14} />}
               <span>{dict.toolbar.switch}</span>
+            </button>
+            <button className="tb-btn" onClick={onCompareRevs} disabled={busy || !activeWcPath} title={dict.toolbar.compareRevs}>
+              <GitCompare size={14} />
+              <span>{dict.toolbar.compareRevs}</span>
             </button>
             <button className="tb-btn" onClick={onCleanup} disabled={busy} title={dict.toolbar.cleanup}>
               {activeOpKind === "cleanup" || activeOpKind === "upgrade" ? <Spinner size={14} /> : <Sparkles size={14} />}

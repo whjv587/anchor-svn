@@ -11,6 +11,7 @@ import type {
   CompareRevisionResult,
   ConflictFileInspection,
   DiffResult,
+  DiffSummaryResult,
   ImageDiffData,
   LogEntry,
   MergeOptions,
@@ -411,16 +412,35 @@ export const api = {
     repoTargetUrl?: string | null,
     ignoreWhitespace?: boolean,
     fullContext = false,
-    auth?: AuthOptions | null
+    auth?: AuthOptions | null,
+    rightRevision?: string | null
   ) =>
     withAuthRetry(auth, (resolvedAuth) =>
       invoke<CompareRevisionResult>("svn_compare_file_revision", {
         wcPath,
         relPath,
         revision,
+        rightRevision: rightRevision ?? null,
         repoTargetUrl: repoTargetUrl ?? null,
         ignoreWhitespace: ignoreWhitespace ?? false,
         fullContext,
+        auth: resolvedAuth,
+      })
+    ),
+
+  diffSummary: (
+    target: string,
+    wcPath: string | null | undefined,
+    leftRev: string,
+    rightRev: string,
+    auth?: AuthOptions | null
+  ) =>
+    withAuthRetry(auth, (resolvedAuth) =>
+      invoke<DiffSummaryResult>("svn_diff_summary", {
+        target,
+        wcPath: wcPath ?? null,
+        leftRev,
+        rightRev,
         auth: resolvedAuth,
       })
     ),

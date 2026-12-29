@@ -13,13 +13,14 @@ use crate::error::SvnError;
 use crate::svn::discovery::{discover_svnadmin_sibling, probe_svn_version};
 use crate::svn::models::{
     AuthOptions, BlameLine, CheckoutOptions, CleanupOptions, CommandOutputResult,
-    CompareRevisionResult, ConflictFileInspection, DiffFile, DiffResult, ImageDiffData, LogEntry,
-    MergeOptions, PropertyItem, RepoEntry, StatusEntry, SvnVersionInfo, WcDiskStats, WcInfo,
+    CompareRevisionResult, ConflictFileInspection, DiffFile, DiffResult, DiffSummaryEntry,
+    DiffSummaryResult, ImageDiffData, LogEntry, MergeOptions, PropertyItem, RepoEntry, StatusEntry,
+    SvnVersionInfo, WcDiskStats, WcInfo,
 };
 use crate::svn::runner::SvnRunner;
 use crate::svn::xml_parser::{
-    parse_blame_xml, parse_info_xml, parse_list_xml, parse_log_xml, parse_proplist_xml,
-    parse_status_xml,
+    parse_blame_xml, parse_diff_summarize_xml, parse_info_xml, parse_list_xml, parse_log_xml,
+    parse_proplist_xml, parse_status_xml,
 };
 
 const MAX_IMAGE_DIFF_BYTES: usize = 10 * 1024 * 1024;
@@ -661,67 +662,46 @@ impl SvnClient {
         })
     }
 
-    pub async fn compare_file_revision(
+    fn format_rev_display(normalized_rev: &str) -> String {
+        if normalized_rev.chars().all(|c| c.is_ascii_digit()) {
+            format!("r{}", normalized_rev)
+        } else {
+            normalized_rev.to_string()
+        }
+    }
+
+    async fn fetch_revision_file_bytes(
         &self,
-        wc_path: &str,
-        rel_path: &str,
-        revision: &str,
-        repo_target_url: Option<&str>,
-        ignore_whitespace: bool,
-        full_context: bool,
+        wc_path: Option<&str>,
+        target_for_cat: &str,
+        normalized_rev: &str,
         auth: Option<&AuthOptions>,
-    ) -> Result<CompareRevisionResult, SvnError> {
-        let rev = Self::normalize_revision_arg(revision)?;
-        let is_numeric_rev = rev.chars().all(|c| c.is_ascii_digit());
-        let rev_display = if is_numeric_rev {
-            format!("r{}", rev)
+    ) -> Result<Result<Vec<u8>, (String, bool)>, SvnError> {
+        let is_numeric_rev = normalized_rev.chars().all(|c| c.is_ascii_digit());
+        let cat_target = if target_for_cat.contains("://") && is_numeric_rev {
+            format!("{}@{}", target_for_cat, normalized_rev)
         } else {
-            rev.clone()
-        };
-        let left_label = rev_display.clone();
-        let right_label = "WORKING".to_string();
-
-        let empty_diff = DiffResult {
-            files: Vec::new(),
-            truncated: false,
-            total_bytes: 0,
-        };
-
-        let full_path = Path::new(wc_path).join(rel_path);
-        let local_bytes: Option<Vec<u8>> = if full_path.is_file() {
-            Some(std::fs::read(&full_path)?)
-        } else {
-            None
-        };
-
-        let cat_target = if let Some(url) = repo_target_url.map(|u| u.trim()).filter(|u| !u.is_empty()) {
-            if is_numeric_rev {
-                format!("{}@{}", url, rev)
-            } else {
-                url.to_string()
-            }
-        } else {
-            full_path.to_string_lossy().to_string()
+            target_for_cat.to_string()
         };
 
         let cat_args = vec![
             "cat".to_string(),
             "-r".to_string(),
-            rev.clone(),
+            normalized_rev.to_string(),
             cat_target,
         ];
 
-        let old_bytes_vec = match self
+        match self
             .runner
-            .run_bytes(cat_args, auth, Some(wc_path), None, false)
+            .run_bytes(cat_args, auth, wc_path, None, false)
             .await
         {
-            Ok(out) => out.stdout,
+            Ok(out) => Ok(Ok(out.stdout)),
             Err(
                 e @ (SvnError::AuthRequired { .. }
                 | SvnError::SslCertUntrusted { .. }
                 | SvnError::Cancelled),
-            ) => return Err(e),
+            ) => Err(e),
             Err(SvnError::CommandFailed {
                 code,
                 stderr,
@@ -733,18 +713,7 @@ impl SvnClient {
                     || lower.contains("not a working copy")
                     || lower.contains("has no url")
                 {
-                    return Ok(CompareRevisionResult {
-                        path: rel_path.to_string(),
-                        revision: rev_display,
-                        left_label,
-                        right_label,
-                        status: "unversioned".to_string(),
-                        diff: empty_diff,
-                        image_diff: None,
-                        old_bytes: None,
-                        new_bytes: local_bytes.as_ref().map(|b| b.len()),
-                        note: Some(stderr.trim().to_string()),
-                    });
+                    return Ok(Err((stderr.trim().to_string(), true)));
                 }
                 if stderr.contains("E160013")
                     || stderr.contains("E195012")
@@ -758,164 +727,609 @@ impl SvnClient {
                     || lower.contains("was not found in the repository")
                     || lower.contains("is not a file")
                 {
-                    return Ok(CompareRevisionResult {
-                        path: rel_path.to_string(),
-                        revision: rev_display,
-                        left_label,
-                        right_label,
-                        status: "missing_in_revision".to_string(),
-                        diff: empty_diff,
-                        image_diff: None,
-                        old_bytes: None,
-                        new_bytes: local_bytes.as_ref().map(|b| b.len()),
-                        note: Some(stderr.trim().to_string()),
-                    });
+                    return Ok(Err((stderr.trim().to_string(), false)));
                 }
-                return Err(SvnError::CommandFailed {
+                Err(SvnError::CommandFailed {
                     code,
                     stderr,
                     command,
-                });
+                })
             }
-            Err(e) => return Err(e),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub async fn compare_file_revision(
+        &self,
+        wc_path: &str,
+        rel_path: &str,
+        revision: &str,
+        right_revision: Option<&str>,
+        repo_target_url: Option<&str>,
+        ignore_whitespace: bool,
+        full_context: bool,
+        auth: Option<&AuthOptions>,
+    ) -> Result<CompareRevisionResult, SvnError> {
+        let left_rev = Self::normalize_revision_arg(revision)?;
+
+        let right_rev_norm = match right_revision.map(str::trim) {
+            None | Some("") => None,
+            Some(r) if r.eq_ignore_ascii_case("WORKING") => None,
+            Some(r) => Some(Self::normalize_revision_arg(r)?),
+        };
+        let right_is_working = right_rev_norm.is_none();
+        let right_label = match right_rev_norm.as_deref() {
+            None => "WORKING".to_string(),
+            Some(r) => Self::format_rev_display(r),
         };
 
-        let old_len = old_bytes_vec.len();
+        let empty_diff = DiffResult {
+            files: Vec::new(),
+            truncated: false,
+            total_bytes: 0,
+        };
 
-        let Some(new_bytes_vec) = local_bytes else {
-            let image_diff = image_mime_type(rel_path).map(|mime| {
-                let too_large = old_len > MAX_IMAGE_DIFF_BYTES;
+        let wc_opt = if wc_path.trim().is_empty() {
+            None
+        } else {
+            Some(wc_path)
+        };
+        let full_local_path = wc_opt.map(|wc| Path::new(wc).join(rel_path));
+        let cat_base_target = repo_target_url
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(|u| u.to_string())
+            .or_else(|| full_local_path.as_ref().map(|p| p.to_string_lossy().to_string()))
+            .unwrap_or_else(|| rel_path.to_string());
+
+        let is_wc_only_rev = |rev: &str| matches!(rev, "BASE" | "PREV" | "COMMITTED");
+
+        let resolve_target_and_rev = |rev: &str,
+                                      remote_info: Option<&WcInfo>|
+         -> (String, String) {
+            if is_wc_only_rev(rev) {
+                if let Some(p) = full_local_path.as_ref() {
+                    return (p.to_string_lossy().to_string(), rev.to_string());
+                }
+                if let Some(info) = remote_info {
+                    let committed = if info.last_changed_rev > 0 {
+                        info.last_changed_rev
+                    } else {
+                        info.revision
+                    };
+                    let resolved = match rev {
+                        "PREV" => committed.saturating_sub(1).max(1).to_string(),
+                        "COMMITTED" => committed.to_string(),
+                        _ => info.revision.to_string(),
+                    };
+                    return (cat_base_target.clone(), resolved);
+                }
+            }
+            (cat_base_target.clone(), rev.to_string())
+        };
+
+        let needs_remote_info = full_local_path.is_none()
+            && (is_wc_only_rev(&left_rev)
+                || right_rev_norm
+                    .as_deref()
+                    .map(is_wc_only_rev)
+                    .unwrap_or(false));
+        let remote_info = if needs_remote_info {
+            self.info(&cat_base_target, None, auth).await.ok()
+        } else {
+            None
+        };
+
+        let (left_cat_target, left_effective_rev) =
+            resolve_target_and_rev(&left_rev, remote_info.as_ref());
+        let left_display = Self::format_rev_display(&left_effective_rev);
+        let left_label = left_display.clone();
+
+        let left_fetch = self
+            .fetch_revision_file_bytes(wc_opt, &left_cat_target, &left_effective_rev, auth)
+            .await?;
+
+        let (old_bytes_opt, left_note, left_unversioned) = match left_fetch {
+            Ok(b) => (Some(b), None, false),
+            Err((msg, is_unv)) => (None, Some(msg), is_unv),
+        };
+
+        let (right_label, new_bytes_opt, right_note, right_unversioned) = if right_is_working {
+            let fetched = match full_local_path.as_ref() {
+                Some(p) if p.is_file() => (Some(std::fs::read(p)?), None, false),
+                _ => (None, None, false),
+            };
+            (right_label, fetched.0, fetched.1, fetched.2)
+        } else {
+            let r_rev = right_rev_norm.as_deref().unwrap();
+            let (right_cat_target, right_effective_rev) =
+                resolve_target_and_rev(r_rev, remote_info.as_ref());
+            let effective_right_label = Self::format_rev_display(&right_effective_rev);
+            match self
+                .fetch_revision_file_bytes(wc_opt, &right_cat_target, &right_effective_rev, auth)
+                .await?
+            {
+                Ok(b) => (effective_right_label, Some(b), None, false),
+                Err((msg, is_unv)) => (effective_right_label, None, Some(msg), is_unv),
+            }
+        };
+
+        let old_len = old_bytes_opt.as_ref().map(|b| b.len());
+        let new_len = new_bytes_opt.as_ref().map(|b| b.len());
+
+        if left_unversioned || right_unversioned {
+            return Ok(CompareRevisionResult {
+                path: rel_path.to_string(),
+                revision: left_display,
+                left_label,
+                right_label,
+                status: "unversioned".to_string(),
+                diff: empty_diff,
+                image_diff: None,
+                old_bytes: old_len,
+                new_bytes: new_len,
+                note: left_note.or(right_note),
+            });
+        }
+
+        // Helper for one-sided or two-sided image previews
+        let build_image_diff = |old_b: Option<&[u8]>, new_b: Option<&[u8]>| -> Option<ImageDiffData> {
+            image_mime_type(rel_path).map(|mime| {
+                let ol = old_b.map(|b| b.len());
+                let nl = new_b.map(|b| b.len());
+                let too_large = ol.unwrap_or(0) > MAX_IMAGE_DIFF_BYTES
+                    || nl.unwrap_or(0) > MAX_IMAGE_DIFF_BYTES;
                 ImageDiffData {
                     path: rel_path.to_string(),
                     mime_type: mime.to_string(),
                     old_data_uri: if too_large {
                         None
                     } else {
-                        Some(format!("data:{};base64,{}", mime, BASE64.encode(&old_bytes_vec)))
+                        old_b.map(|b| format!("data:{};base64,{}", mime, BASE64.encode(b)))
                     },
-                    new_data_uri: None,
-                    old_bytes: Some(old_len),
-                    new_bytes: None,
+                    new_data_uri: if too_large {
+                        None
+                    } else {
+                        new_b.map(|b| format!("data:{};base64,{}", mime, BASE64.encode(b)))
+                    },
+                    old_bytes: ol,
+                    new_bytes: nl,
                     too_large,
                 }
-            });
-            return Ok(CompareRevisionResult {
-                path: rel_path.to_string(),
-                revision: rev_display,
-                left_label,
-                right_label,
-                status: "missing_in_wc".to_string(),
-                diff: empty_diff,
-                image_diff,
-                old_bytes: Some(old_len),
-                new_bytes: None,
-                note: None,
-            });
+            })
         };
 
-        let new_len = new_bytes_vec.len();
-
-        if let Some(mime) = image_mime_type(rel_path) {
-            let too_large = old_len > MAX_IMAGE_DIFF_BYTES || new_len > MAX_IMAGE_DIFF_BYTES;
-            let image_diff = ImageDiffData {
+        match (old_bytes_opt, new_bytes_opt) {
+            (None, None) => Ok(CompareRevisionResult {
                 path: rel_path.to_string(),
-                mime_type: mime.to_string(),
-                old_data_uri: if too_large {
-                    None
-                } else {
-                    Some(format!("data:{};base64,{}", mime, BASE64.encode(&old_bytes_vec)))
-                },
-                new_data_uri: if too_large {
-                    None
-                } else {
-                    Some(format!("data:{};base64,{}", mime, BASE64.encode(&new_bytes_vec)))
-                },
-                old_bytes: Some(old_len),
-                new_bytes: Some(new_len),
-                too_large,
-            };
-            let status = if old_bytes_vec == new_bytes_vec {
-                "binary_identical"
-            } else {
-                "binary_diff"
-            };
-            return Ok(CompareRevisionResult {
-                path: rel_path.to_string(),
-                revision: rev_display,
+                revision: left_display,
                 left_label,
                 right_label,
-                status: status.to_string(),
+                status: "missing_in_both".to_string(),
                 diff: empty_diff,
-                image_diff: Some(image_diff),
-                old_bytes: Some(old_len),
-                new_bytes: Some(new_len),
-                note: None,
-            });
-        }
-
-        if is_likely_binary(&old_bytes_vec) || is_likely_binary(&new_bytes_vec) {
-            let identical = old_bytes_vec == new_bytes_vec;
-            let diff = DiffResult {
-                files: vec![DiffFile {
-                    path: rel_path.to_string(),
-                    old_header: format!("{} ({})", rel_path, rev_display),
-                    new_header: format!("{} (working copy)", rel_path),
-                    is_binary: true,
-                    is_property_only: false,
-                    additions: 0,
-                    deletions: 0,
-                    hunks: Vec::new(),
-                    raw_meta: Vec::new(),
-                }],
-                truncated: false,
-                total_bytes: old_len + new_len,
-            };
-            return Ok(CompareRevisionResult {
-                path: rel_path.to_string(),
-                revision: rev_display,
-                left_label,
-                right_label,
-                status: if identical {
-                    "binary_identical".to_string()
-                } else {
-                    "binary_diff".to_string()
-                },
-                diff,
                 image_diff: None,
-                old_bytes: Some(old_len),
-                new_bytes: Some(new_len),
-                note: None,
-            });
-        }
+                old_bytes: None,
+                new_bytes: None,
+                note: left_note.or(right_note),
+            }),
+            (None, Some(new_b)) => {
+                let img = build_image_diff(None, Some(&new_b));
+                let diff = if img.is_none() && !is_likely_binary(&new_b) {
+                    let new_text = String::from_utf8_lossy(&new_b);
+                    diff_text_buffers(
+                        rel_path,
+                        "",
+                        &new_text,
+                        &format!("{} ({} - nonexistent)", rel_path, left_label),
+                        &format!("{} ({})", rel_path, right_label),
+                        ignore_whitespace,
+                        true,
+                    )
+                } else {
+                    empty_diff
+                };
+                Ok(CompareRevisionResult {
+                    path: rel_path.to_string(),
+                    revision: left_display,
+                    left_label,
+                    right_label,
+                    status: "missing_in_revision".to_string(),
+                    diff,
+                    image_diff: img,
+                    old_bytes: None,
+                    new_bytes: Some(new_b.len()),
+                    note: left_note,
+                })
+            }
+            (Some(old_b), None) => {
+                let img = build_image_diff(Some(&old_b), None);
+                let diff = if img.is_none() && !is_likely_binary(&old_b) {
+                    let old_text = String::from_utf8_lossy(&old_b);
+                    diff_text_buffers(
+                        rel_path,
+                        &old_text,
+                        "",
+                        &format!("{} ({})", rel_path, left_label),
+                        &format!("{} ({} - nonexistent)", rel_path, right_label),
+                        ignore_whitespace,
+                        true,
+                    )
+                } else {
+                    empty_diff
+                };
+                Ok(CompareRevisionResult {
+                    path: rel_path.to_string(),
+                    revision: left_display,
+                    left_label,
+                    right_label,
+                    status: if right_is_working {
+                        "missing_in_wc".to_string()
+                    } else {
+                        "missing_in_right".to_string()
+                    },
+                    diff,
+                    image_diff: img,
+                    old_bytes: Some(old_b.len()),
+                    new_bytes: None,
+                    note: right_note,
+                })
+            }
+            (Some(old_bytes_vec), Some(new_bytes_vec)) => {
+                let ol = old_bytes_vec.len();
+                let nl = new_bytes_vec.len();
+                if let Some(image_diff) = build_image_diff(Some(&old_bytes_vec), Some(&new_bytes_vec)) {
+                    let status = if old_bytes_vec == new_bytes_vec {
+                        "binary_identical"
+                    } else {
+                        "binary_diff"
+                    };
+                    return Ok(CompareRevisionResult {
+                        path: rel_path.to_string(),
+                        revision: left_display,
+                        left_label,
+                        right_label,
+                        status: status.to_string(),
+                        diff: empty_diff,
+                        image_diff: Some(image_diff),
+                        old_bytes: Some(ol),
+                        new_bytes: Some(nl),
+                        note: None,
+                    });
+                }
 
-        let old_text = String::from_utf8_lossy(&old_bytes_vec);
-        let new_text = String::from_utf8_lossy(&new_bytes_vec);
-        let diff = diff_text_buffers(
-            rel_path,
-            &old_text,
-            &new_text,
-            &format!("{} ({})", rel_path, rev_display),
-            &format!("{} (working copy)", rel_path),
-            ignore_whitespace,
-            full_context,
-        );
-        let status = if diff.files.is_empty() {
-            "identical"
+                if is_likely_binary(&old_bytes_vec) || is_likely_binary(&new_bytes_vec) {
+                    let identical = old_bytes_vec == new_bytes_vec;
+                    let diff = DiffResult {
+                        files: vec![DiffFile {
+                            path: rel_path.to_string(),
+                            old_header: format!("{} ({})", rel_path, left_label),
+                            new_header: format!("{} ({})", rel_path, right_label),
+                            is_binary: true,
+                            is_property_only: false,
+                            additions: 0,
+                            deletions: 0,
+                            hunks: Vec::new(),
+                            raw_meta: Vec::new(),
+                        }],
+                        truncated: false,
+                        total_bytes: ol + nl,
+                    };
+                    return Ok(CompareRevisionResult {
+                        path: rel_path.to_string(),
+                        revision: left_display,
+                        left_label,
+                        right_label,
+                        status: if identical {
+                            "binary_identical".to_string()
+                        } else {
+                            "binary_diff".to_string()
+                        },
+                        diff,
+                        image_diff: None,
+                        old_bytes: Some(ol),
+                        new_bytes: Some(nl),
+                        note: None,
+                    });
+                }
+
+                let old_text = String::from_utf8_lossy(&old_bytes_vec);
+                let new_text = String::from_utf8_lossy(&new_bytes_vec);
+                let diff = diff_text_buffers(
+                    rel_path,
+                    &old_text,
+                    &new_text,
+                    &format!("{} ({})", rel_path, left_label),
+                    &format!("{} ({})", rel_path, right_label),
+                    ignore_whitespace,
+                    full_context,
+                );
+                let status = if diff.files.is_empty() {
+                    "identical"
+                } else {
+                    "ok"
+                };
+
+                Ok(CompareRevisionResult {
+                    path: rel_path.to_string(),
+                    revision: left_display,
+                    left_label,
+                    right_label,
+                    status: status.to_string(),
+                    diff,
+                    image_diff: None,
+                    old_bytes: Some(ol),
+                    new_bytes: Some(nl),
+                    note: None,
+                })
+            }
+        }
+    }
+
+    pub fn normalize_summary_entry_path(
+        raw_path: &str,
+        base_target: &str,
+        base_url: Option<&str>,
+    ) -> (String, String) {
+        let raw_clean = raw_path.trim();
+        let raw_slash = raw_clean.replace('\\', "/");
+        let base_url_clean = base_url.map(|u| u.trim().trim_end_matches('/'));
+        let base_target_slash = base_target.trim().replace('\\', "/");
+        let base_target_clean = base_target_slash.trim_end_matches('/');
+
+        let rel = if let Some(u) = base_url_clean {
+            if let Some(rest) = raw_slash.strip_prefix(u) {
+                rest.trim_start_matches('/').to_string()
+            } else if let Some(rest) = raw_slash.strip_prefix(base_target_clean) {
+                rest.trim_start_matches('/').to_string()
+            } else {
+                raw_slash.trim_start_matches('/').to_string()
+            }
+        } else if let Some(rest) = raw_slash.strip_prefix(base_target_clean) {
+            rest.trim_start_matches('/').to_string()
         } else {
-            "ok"
+            raw_slash.trim_start_matches('/').to_string()
         };
 
-        Ok(CompareRevisionResult {
-            path: rel_path.to_string(),
-            revision: rev_display,
-            left_label,
-            right_label,
-            status: status.to_string(),
-            diff,
-            image_diff: None,
-            old_bytes: Some(old_len),
-            new_bytes: Some(new_len),
-            note: None,
+        let rel_display = if rel.is_empty() {
+            raw_slash
+                .rsplit('/')
+                .next()
+                .unwrap_or(raw_clean)
+                .to_string()
+        } else {
+            rel.clone()
+        };
+
+        let full_target = if raw_clean.contains("://") {
+            raw_clean.to_string()
+        } else if let Some(u) = base_url_clean {
+            if rel.is_empty() {
+                u.to_string()
+            } else {
+                format!("{}/{}", u, rel)
+            }
+        } else if Path::new(raw_clean).is_absolute() {
+            raw_clean.to_string()
+        } else if !base_target_clean.is_empty() {
+            if rel.is_empty() {
+                base_target.to_string()
+            } else {
+                format!("{}/{}", base_target_clean, rel)
+            }
+        } else {
+            raw_clean.to_string()
+        };
+
+        (rel_display, full_target)
+    }
+
+    /// Computes a structured summary of all changed files/directories between two SVN revisions
+    /// (or between an SVN revision and the local WORKING copy) for a working copy, subdirectory, or repo URL.
+    pub async fn diff_summary(
+        &self,
+        target: &str,
+        wc_path: Option<&str>,
+        left_rev: &str,
+        right_rev: &str,
+        auth: Option<&AuthOptions>,
+    ) -> Result<DiffSummaryResult, SvnError> {
+        let mut left_norm = Self::normalize_revision_arg(left_rev)?;
+
+        let right_trimmed = right_rev.trim();
+        let right_is_working =
+            right_trimmed.is_empty() || right_trimmed.eq_ignore_ascii_case("WORKING");
+        let mut right_norm = if right_is_working {
+            "WORKING".to_string()
+        } else {
+            Self::normalize_revision_arg(right_trimmed)?
+        };
+
+        let target_trimmed = target.trim();
+        let target_is_url = target_trimmed.contains("://");
+
+        // Resolve canonical repository URL (and revision info if needed for remote PREV/BASE/COMMITTED).
+        let is_wc_only_rev = |rev: &str| matches!(rev, "BASE" | "PREV" | "COMMITTED");
+        let target_info = if !target_is_url
+            || is_wc_only_rev(&left_norm)
+            || (!right_is_working && is_wc_only_rev(&right_norm))
+        {
+            self.info(target_trimmed, None, auth).await.ok()
+        } else {
+            None
+        };
+
+        if target_is_url {
+            if let Some(info) = target_info.as_ref() {
+                let committed = if info.last_changed_rev > 0 {
+                    info.last_changed_rev
+                } else {
+                    info.revision
+                };
+                let resolve_remote = |rev: &str| match rev {
+                    "PREV" => committed.saturating_sub(1).max(1).to_string(),
+                    "COMMITTED" => committed.to_string(),
+                    "BASE" => info.revision.to_string(),
+                    other => other.to_string(),
+                };
+                if is_wc_only_rev(&left_norm) {
+                    left_norm = resolve_remote(&left_norm);
+                }
+                if !right_is_working && is_wc_only_rev(&right_norm) {
+                    right_norm = resolve_remote(&right_norm);
+                }
+            }
+        }
+
+        let left_display = Self::format_rev_display(&left_norm);
+        let right_display = if right_is_working {
+            "WORKING".to_string()
+        } else {
+            Self::format_rev_display(&right_norm)
+        };
+
+        let target_url: Option<String> = if target_is_url {
+            Some(target_trimmed.trim_end_matches('/').to_string())
+        } else {
+            target_info
+                .as_ref()
+                .map(|i| i.url.trim_end_matches('/').to_string())
+                .filter(|u| !u.is_empty())
+        };
+
+        let mut entries: Vec<DiffSummaryEntry> = Vec::new();
+
+        if right_is_working {
+            if target_is_url {
+                return Err(SvnError::CommandFailed {
+                    code: None,
+                    stderr: "Cannot compare a remote repository URL against WORKING copy".to_string(),
+                    command: "svn diff".to_string(),
+                });
+            }
+            if left_norm == "BASE" {
+                let statuses = self
+                    .status(target_trimmed, false, false, false, auth)
+                    .await?;
+                for st in statuses {
+                    if st.item_status == "unversioned"
+                        || st.item_status == "ignored"
+                        || (st.item_status == "normal" && st.props_status == "none")
+                    {
+                        continue;
+                    }
+                    let rel = st.rel_path.replace('\\', "/");
+                    let full_target = if let Some(u) = target_url.as_deref() {
+                        format!("{}/{}", u, rel.trim_start_matches('/'))
+                    } else {
+                        st.path.clone()
+                    };
+                    entries.push(DiffSummaryEntry {
+                        path: rel,
+                        full_target,
+                        item_status: st.item_status,
+                        props_status: st.props_status,
+                        kind: if st.is_dir {
+                            "dir".to_string()
+                        } else {
+                            "file".to_string()
+                        },
+                    });
+                }
+            } else {
+                // Compare arbitrary revision `left_norm` against local WORKING copy.
+                let args = vec![
+                    "diff".to_string(),
+                    "-r".to_string(),
+                    left_norm.clone(),
+                    target_trimmed.to_string(),
+                ];
+                let (stdout, _) = self
+                    .runner
+                    .run_text(args, auth, wc_path.or(Some(target_trimmed)), None, false)
+                    .await?;
+                let parsed = parse_unified_diff(&stdout);
+                for f in parsed.files {
+                    let (rel, full_target) = Self::normalize_summary_entry_path(
+                        &f.path,
+                        target_trimmed,
+                        target_url.as_deref(),
+                    );
+                    let old_lower = f.old_header.to_lowercase();
+                    let new_lower = f.new_header.to_lowercase();
+                    let item_status = if f.is_property_only {
+                        "none".to_string()
+                    } else if old_lower.contains("(nonexistent)")
+                        || old_lower.contains("(revision 0)")
+                    {
+                        "added".to_string()
+                    } else if new_lower.contains("(nonexistent)") {
+                        "deleted".to_string()
+                    } else {
+                        "modified".to_string()
+                    };
+                    let props_status = if f.is_property_only
+                        || f.raw_meta
+                            .iter()
+                            .any(|m| m.starts_with("Property changes on:"))
+                    {
+                        "modified".to_string()
+                    } else {
+                        "none".to_string()
+                    };
+                    entries.push(DiffSummaryEntry {
+                        path: rel,
+                        full_target,
+                        item_status,
+                        props_status,
+                        kind: "file".to_string(),
+                    });
+                }
+            }
+        } else {
+            // Repo-to-repo summary via `svn diff --summarize --xml -r left:right target`
+            let args = vec![
+                "diff".to_string(),
+                "--summarize".to_string(),
+                "--xml".to_string(),
+                "-r".to_string(),
+                format!("{}:{}", left_norm, right_norm),
+                target_trimmed.to_string(),
+            ];
+            let cwd = if target_is_url {
+                wc_path
+            } else {
+                wc_path.or(Some(target_trimmed))
+            };
+            let (xml, _) = self
+                .runner
+                .run_text(args, auth, cwd, None, false)
+                .await?;
+            let raw_paths = parse_diff_summarize_xml(&xml)?;
+            for rp in raw_paths {
+                let (rel, full_target) = Self::normalize_summary_entry_path(
+                    &rp.path,
+                    target_trimmed,
+                    target_url.as_deref(),
+                );
+                entries.push(DiffSummaryEntry {
+                    path: rel,
+                    full_target,
+                    item_status: rp.item_status,
+                    props_status: rp.props_status,
+                    kind: rp.kind,
+                });
+            }
+        }
+
+        // Sort files before dirs (or lexicographically by path with files prioritized)
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+
+        Ok(DiffSummaryResult {
+            target: target_trimmed.to_string(),
+            target_url,
+            left_rev: left_display,
+            right_rev: right_display,
+            entries,
         })
     }
 
@@ -991,12 +1405,21 @@ impl SvnClient {
 
         let rev = Self::normalize_revision_arg(rev_opt.unwrap())?;
         let is_numeric_rev = rev.chars().all(|c| c.is_ascii_digit());
+        let is_wc_only_rev = matches!(rev.as_str(), "BASE" | "PREV" | "COMMITTED");
         let trimmed_target = target.trim();
-        let cat_target = if trimmed_target.contains("://") && is_numeric_rev {
+        let cat_target = if is_wc_only_rev {
+            if let Some(wc) = wc_path.filter(|w| !w.trim().is_empty()) {
+                Self::resolve_target_path(wc, rel_path)
+            } else if !trimmed_target.is_empty() {
+                trimmed_target.to_string()
+            } else {
+                rel_path.to_string()
+            }
+        } else if trimmed_target.contains("://") && is_numeric_rev {
             format!("{}@{}", trimmed_target, rev)
         } else if !trimmed_target.is_empty() {
             trimmed_target.to_string()
-        } else if let Some(wc) = wc_path {
+        } else if let Some(wc) = wc_path.filter(|w| !w.trim().is_empty()) {
             Self::resolve_target_path(wc, rel_path)
         } else {
             rel_path.to_string()
@@ -1871,5 +2294,32 @@ mod tests {
             SvnClient::build_snapshot_filename(".gitignore", "PREV"),
             ".gitignore.PREV"
         );
+    }
+
+    #[test]
+    fn normalizes_summary_entry_paths_for_urls_and_local_paths() {
+        let (rel1, full1) = SvnClient::normalize_summary_entry_path(
+            "https://svn.example.com/repo/trunk/src/App.tsx",
+            "/Users/dev/project",
+            Some("https://svn.example.com/repo/trunk"),
+        );
+        assert_eq!(rel1, "src/App.tsx");
+        assert_eq!(full1, "https://svn.example.com/repo/trunk/src/App.tsx");
+
+        let (rel2, full2) = SvnClient::normalize_summary_entry_path(
+            "/Users/dev/project/src/utils.rs",
+            "/Users/dev/project",
+            Some("https://svn.example.com/repo/trunk"),
+        );
+        assert_eq!(rel2, "src/utils.rs");
+        assert_eq!(full2, "https://svn.example.com/repo/trunk/src/utils.rs");
+
+        let (rel3, full3) = SvnClient::normalize_summary_entry_path(
+            "docs/README.md",
+            "/Users/dev/project",
+            Some("https://svn.example.com/repo/trunk"),
+        );
+        assert_eq!(rel3, "docs/README.md");
+        assert_eq!(full3, "https://svn.example.com/repo/trunk/docs/README.md");
     }
 }

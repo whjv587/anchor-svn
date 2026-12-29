@@ -209,13 +209,33 @@ pub struct CompareRevisionResult {
     pub revision: String,
     pub left_label: String,
     pub right_label: String,
-    /// "ok" | "identical" | "binary_diff" | "binary_identical" | "missing_in_revision" | "missing_in_wc" | "unversioned"
+    /// "ok" | "identical" | "binary_diff" | "binary_identical" | "missing_in_revision" | "missing_in_wc" | "missing_in_right" | "missing_in_both" | "unversioned"
     pub status: String,
     pub diff: DiffResult,
     pub image_diff: Option<ImageDiffData>,
     pub old_bytes: Option<usize>,
     pub new_bytes: Option<usize>,
     pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffSummaryEntry {
+    pub path: String,
+    pub full_target: String,
+    pub item_status: String,
+    pub props_status: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffSummaryResult {
+    pub target: String,
+    pub target_url: Option<String>,
+    pub left_rev: String,
+    pub right_rev: String,
+    pub entries: Vec<DiffSummaryEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

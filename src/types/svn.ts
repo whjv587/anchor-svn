@@ -173,6 +173,8 @@ export type CompareRevisionStatus =
   | "binary_identical"
   | "missing_in_revision"
   | "missing_in_wc"
+  | "missing_in_right"
+  | "missing_in_both"
   | "unversioned";
 
 export interface CompareRevisionResult {
@@ -186,6 +188,22 @@ export interface CompareRevisionResult {
   oldBytes?: number | null;
   newBytes?: number | null;
   note?: string | null;
+}
+
+export interface DiffSummaryEntry {
+  path: string;
+  fullTarget: string;
+  itemStatus: string;
+  propsStatus: string;
+  kind: "file" | "dir" | string;
+}
+
+export interface DiffSummaryResult {
+  target: string;
+  targetUrl?: string | null;
+  leftRev: string;
+  rightRev: string;
+  entries: DiffSummaryEntry[];
 }
 
 export interface ConflictLine {

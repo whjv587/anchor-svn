@@ -30,6 +30,7 @@ interface LogViewProps {
   platform?: string;
   externalEditor?: string | null;
   onComparePathWithWc?: (logPath: LogPath, rev: number) => void;
+  onOpenRevisionCompare?: (leftRev: string, rightRev: string) => void;
   onPathContextMenu?: (
     e: React.MouseEvent,
     logPath: LogPath,
@@ -74,6 +75,7 @@ export function LogView({
   platform = "macos",
   externalEditor,
   onComparePathWithWc,
+  onOpenRevisionCompare,
   onPathContextMenu,
   onUpdateToRev,
   onReverseMerge,
@@ -415,14 +417,46 @@ export function LogView({
 
         <div className="subbar-group">
           {selectedRevs.length === 2 ? (
-            <button className="btn sm primary" disabled={diffLoading} onClick={() => void compareSelectedTwo()}>
+            <button
+              className="btn sm primary"
+              disabled={diffLoading}
+              onClick={() => {
+                if (onOpenRevisionCompare) {
+                  const minR = Math.min(...selectedRevs);
+                  const maxR = Math.max(...selectedRevs);
+                  onOpenRevisionCompare(`r${minR}`, `r${maxR}`);
+                } else {
+                  void compareSelectedTwo();
+                }
+              }}
+            >
               {comparingTwo ? <Spinner size={12} /> : <GitCompare size={13} />}
               {comparingTwo
                 ? dict.loading.computingDiff
                 : `${dict.log.compareTwo} (r${Math.min(...selectedRevs)} : r${Math.max(...selectedRevs)})`}
             </button>
           ) : (
-            <span style={{ fontSize: 11.2, color: "var(--text-tertiary)" }}>{dict.log.hintCompare}</span>
+            <>
+              <span style={{ fontSize: 11.2, color: "var(--text-tertiary)" }}>{dict.log.hintCompare}</span>
+              {onOpenRevisionCompare && (
+                <button
+                  className="btn sm"
+                  onClick={() => {
+                    if (focusedEntry && focusedEntry.revision > 1) {
+                      onOpenRevisionCompare(
+                        `r${focusedEntry.revision - 1}`,
+                        `r${focusedEntry.revision}`
+                      );
+                    } else {
+                      onOpenRevisionCompare("PREV", "HEAD");
+                    }
+                  }}
+                >
+                  <GitCompare size={13} />
+                  <span>{dict.log.compareRevsBtn}</span>
+                </button>
+              )}
+            </>
           )}
           <button
             className="btn sm"
@@ -520,6 +554,21 @@ export function LogView({
                     r{focusedEntry.revision}
                   </span>
                   <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                    {onOpenRevisionCompare && focusedEntry.revision > 0 && (
+                      <button
+                        className="btn sm"
+                        onClick={() =>
+                          onOpenRevisionCompare(
+                            `r${Math.max(0, focusedEntry.revision - 1)}`,
+                            `r${focusedEntry.revision}`
+                          )
+                        }
+                        title={dict.log.compareFullCommit}
+                      >
+                        <GitCompare size={12} />
+                        <span>{dict.log.compareFullCommit}</span>
+                      </button>
+                    )}
                     {onUpdateToRev && (
                       <button className="btn sm" onClick={() => onUpdateToRev(focusedEntry.revision)} title={dict.log.updateToRev}>
                         <ArrowDownToLine size={12} />

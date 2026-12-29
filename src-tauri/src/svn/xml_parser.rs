@@ -666,6 +666,65 @@ pub fn parse_proplist_xml(xml: &str) -> Result<Vec<PropertyItem>, SvnError> {
     Ok(items)
 }
 
+#[derive(Debug, Clone)]
+pub struct RawDiffSummaryPath {
+    pub path: String,
+    pub item_status: String,
+    pub props_status: String,
+    pub kind: String,
+}
+
+pub fn parse_diff_summarize_xml(xml: &str) -> Result<Vec<RawDiffSummaryPath>, SvnError> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut items = Vec::new();
+    let mut cur: Option<RawDiffSummaryPath> = None;
+    let mut buf = Vec::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                if e.name().as_ref() == b"path" {
+                    cur = Some(RawDiffSummaryPath {
+                        path: String::new(),
+                        item_status: attr_str(&e, b"item").unwrap_or_else(|| "none".to_string()),
+                        props_status: attr_str(&e, b"props").unwrap_or_else(|| "none".to_string()),
+                        kind: attr_str(&e, b"kind").unwrap_or_else(|| "file".to_string()),
+                    });
+                }
+            }
+            Ok(Event::Text(t)) => {
+                if let Some(entry) = cur.as_mut() {
+                    let text = t.unescape().map_err(|e| SvnError::ParseError {
+                        message: e.to_string(),
+                    })?;
+                    entry.path.push_str(text.as_ref());
+                }
+            }
+            Ok(Event::End(e)) => {
+                if e.name().as_ref() == b"path" {
+                    if let Some(mut entry) = cur.take() {
+                        entry.path = entry.path.trim().to_string();
+                        if !entry.path.is_empty() {
+                            items.push(entry);
+                        }
+                    }
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => {
+                return Err(SvnError::ParseError {
+                    message: format!("diff summarize XML parse error: {}", e),
+                })
+            }
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    Ok(items)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -750,5 +809,26 @@ mod tests {
         assert_eq!(res[0].changelist.as_deref(), Some("feature"));
         assert_eq!(res[0].rel_path, "foo.rs");
         assert_eq!(res[1].item_status, "unversioned");
+    }
+
+    #[test]
+    fn parses_diff_summarize_xml() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<diff>
+<paths>
+<path kind="file" props="none" item="modified">https://svn.example.com/repo/trunk/src/App.tsx</path>
+<path kind="file" props="modified" item="added">https://svn.example.com/repo/trunk/src/New.tsx</path>
+<path kind="file" props="none" item="deleted">https://svn.example.com/repo/trunk/old.txt</path>
+<path kind="dir" props="modified" item="none">https://svn.example.com/repo/trunk</path>
+</paths>
+</diff>"#;
+        let res = parse_diff_summarize_xml(xml).unwrap();
+        assert_eq!(res.len(), 4);
+        assert_eq!(res[0].item_status, "modified");
+        assert_eq!(res[0].kind, "file");
+        assert_eq!(res[1].item_status, "added");
+        assert_eq!(res[1].props_status, "modified");
+        assert_eq!(res[2].item_status, "deleted");
+        assert_eq!(res[3].kind, "dir");
     }
 }

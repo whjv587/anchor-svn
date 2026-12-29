@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { GitCompare, History, PanelLeftClose, PanelLeftOpen, RefreshCw, X } from "lucide-react";
+import {
+  ArrowLeftRight,
+  GitCompare,
+  History,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+  X,
+} from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import type { CompareRevisionResult, LogEntry } from "../../types/svn";
 import { formatShortDate, joinPath, splitForMiddleEllipsis } from "../../lib/format";
@@ -10,10 +18,12 @@ import { IndeterminateBar, Spinner, ViewSkeleton } from "../LoadingUI";
 
 interface CompareRevisionModalProps {
   dict: I18nDict;
+  /** Local working copy root; empty string when comparing a remote-only file from RepoBrowser. */
   wcPath: string;
   relPath: string;
   repoTargetUrl?: string | null;
   initialRevision?: string | null;
+  initialRightRevision?: string | null;
   showFullFile: boolean;
   onToggleShowFullFile: () => void;
   platform: string;
@@ -22,10 +32,11 @@ interface CompareRevisionModalProps {
   onClose: () => void;
 }
 
-const PRESET_REVS = ["BASE", "PREV", "HEAD"] as const;
+const LEFT_PRESETS = ["BASE", "PREV", "HEAD"] as const;
 
 function normalizeDisplayRev(raw: string): string {
   const t = raw.trim();
+  if (!t) return "";
   if (/^\d+$/.test(t)) return `r${t}`;
   if (/^[rR]\d+$/.test(t)) return `r${t.slice(1)}`;
   return t.toUpperCase();
@@ -37,6 +48,7 @@ export function CompareRevisionModal({
   relPath,
   repoTargetUrl,
   initialRevision,
+  initialRightRevision,
   showFullFile,
   onToggleShowFullFile,
   platform,
@@ -44,12 +56,23 @@ export function CompareRevisionModal({
   onError,
   onClose,
 }: CompareRevisionModalProps) {
-  const [revInput, setRevInput] = useState(
+  const hasWc = Boolean(wcPath && wcPath.trim());
+  const defaultRight = initialRightRevision?.trim()
+    ? normalizeDisplayRev(initialRightRevision)
+    : hasWc
+    ? "WORKING"
+    : "HEAD";
+
+  const [leftInput, setLeftInput] = useState(
     initialRevision ? normalizeDisplayRev(initialRevision) : "PREV"
   );
-  const [activeRev, setActiveRev] = useState<string | null>(
+  const [rightInput, setRightInput] = useState(defaultRight);
+  const [activeLeftRev, setActiveLeftRev] = useState<string | null>(
     initialRevision ? normalizeDisplayRev(initialRevision) : null
   );
+  const [activeRightRev, setActiveRightRev] = useState<string>(defaultRight);
+  const [pickSide, setPickSide] = useState<"left" | "right">("left");
+
   const [ignoreWs, setIgnoreWs] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [result, setResult] = useState<CompareRevisionResult | null>(null);
@@ -62,35 +85,52 @@ export function CompareRevisionModal({
 
   const compareReqIdRef = useRef(0);
   const historyReqIdRef = useRef(0);
-  const revInputRef = useRef<HTMLInputElement>(null);
+  const leftInputRef = useRef<HTMLInputElement>(null);
 
   const [pathHead, pathTail] = useMemo(
     () => splitForMiddleEllipsis(relPath, "path"),
     [relPath]
   );
 
-  const runCompare = async (rev: string, ws = ignoreWs, full = showFullFile) => {
-    const trimmed = rev.trim();
-    if (!trimmed) return;
+  const rightPresets = useMemo(
+    () => (hasWc ? (["WORKING", "HEAD", "BASE"] as const) : (["HEAD", "PREV"] as const)),
+    [hasWc]
+  );
+
+  const runCompare = async (
+    leftRev: string,
+    rightRev = rightInput,
+    ws = ignoreWs,
+    full = showFullFile
+  ) => {
+    const trimmedLeft = leftRev.trim();
+    const trimmedRight = rightRev.trim() || (hasWc ? "WORKING" : "HEAD");
+    if (!trimmedLeft) return;
     compareReqIdRef.current += 1;
     const reqId = compareReqIdRef.current;
-    const display = normalizeDisplayRev(trimmed);
-    setRevInput(display);
-    setActiveRev(display);
+    const displayLeft = normalizeDisplayRev(trimmedLeft);
+    const displayRight = normalizeDisplayRev(trimmedRight);
+    setLeftInput(displayLeft);
+    setRightInput(displayRight);
+    setActiveLeftRev(displayLeft);
+    setActiveRightRev(displayRight);
     setComparing(true);
     setErrorMsg(null);
     try {
       const res = await api.compareFileRevision(
         wcPath,
         relPath,
-        trimmed,
+        trimmedLeft,
         repoTargetUrl ?? null,
         ws,
-        full
+        full,
+        null,
+        displayRight === "WORKING" ? null : trimmedRight
       );
       if (reqId !== compareReqIdRef.current) return;
       setResult(res);
-      setActiveRev(res.revision);
+      setActiveLeftRev(res.leftLabel);
+      setActiveRightRev(res.rightLabel);
     } catch (err) {
       if (reqId !== compareReqIdRef.current) return;
       setResult(null);
@@ -112,7 +152,7 @@ export function CompareRevisionModal({
     const reqId = historyReqIdRef.current;
     setHistoryLoading(true);
     setHistoryError(null);
-    const historyTarget = repoTargetUrl?.trim() || joinPath(wcPath, relPath);
+    const historyTarget = repoTargetUrl?.trim() || (hasWc ? joinPath(wcPath, relPath) : relPath);
     try {
       const logs = await api.log(historyTarget, 50, null, null, false, false, null);
       if (reqId !== historyReqIdRef.current) return;
@@ -135,15 +175,40 @@ export function CompareRevisionModal({
   useEffect(() => {
     void loadHistory();
     if (initialRevision && initialRevision.trim()) {
-      void runCompare(initialRevision, false, showFullFile);
+      void runCompare(initialRevision, defaultRight, false, showFullFile);
+    } else if (!hasWc) {
+      void runCompare("PREV", defaultRight, false, showFullFile);
     } else {
       setTimeout(() => {
-        revInputRef.current?.focus();
-        revInputRef.current?.select();
+        leftInputRef.current?.focus();
+        leftInputRef.current?.select();
       }, 40);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wcPath, relPath, repoTargetUrl, initialRevision]);
+  }, [wcPath, relPath, repoTargetUrl, initialRevision, initialRightRevision]);
+
+  const swapSides = () => {
+    const nextLeft = rightInput.trim();
+    const nextRight = leftInput.trim();
+    if (!nextLeft || !nextRight) return;
+    // Left side cannot be WORKING in SVN revision compare; only swap if both are SVN revisions
+    if (nextLeft.toUpperCase() === "WORKING") {
+      return;
+    }
+    setLeftInput(nextLeft);
+    setRightInput(nextRight);
+    void runCompare(nextLeft, nextRight, ignoreWs, showFullFile);
+  };
+
+  const applyHistoryRev = (revStr: string, side: "left" | "right") => {
+    if (side === "left") {
+      setLeftInput(normalizeDisplayRev(revStr));
+      void runCompare(revStr, rightInput, ignoreWs, showFullFile);
+    } else {
+      setRightInput(normalizeDisplayRev(revStr));
+      void runCompare(leftInput, revStr, ignoreWs, showFullFile);
+    }
+  };
 
   const compareContext: DiffCompareContext | null = useMemo(() => {
     if (!result) return null;
@@ -160,26 +225,33 @@ export function CompareRevisionModal({
 
   const openSideConfig: DiffSideOpenConfig | null = useMemo(() => {
     if (!result) return null;
+    const rightIsWorking = result.rightLabel === "WORKING";
     const leftAvailable =
-      result.status !== "missing_in_revision" && result.status !== "unversioned";
-    const rightAvailable = result.status !== "missing_in_wc";
+      result.status !== "missing_in_revision" &&
+      result.status !== "missing_in_both" &&
+      result.status !== "unversioned";
+    const rightAvailable =
+      result.status !== "missing_in_wc" &&
+      result.status !== "missing_in_right" &&
+      result.status !== "missing_in_both";
+    const baseCatTarget = repoTargetUrl?.trim() || (hasWc ? joinPath(wcPath, relPath) : relPath);
     return {
       leftLabel: result.leftLabel,
-      rightLabel: dict.diff.workingCopyLabel,
+      rightLabel: rightIsWorking ? dict.diff.workingCopyLabel : result.rightLabel,
       leftAvailable,
       rightAvailable,
       leftReadOnly: true,
-      rightReadOnly: false,
+      rightReadOnly: !rightIsWorking,
       externalEditor,
       onOpenSide: async (side, mode) => {
         try {
           if (side === "left") {
             await openDiffSideInExternalApp(
               {
-                wcPath,
-                target: repoTargetUrl?.trim() || joinPath(wcPath, relPath),
+                wcPath: hasWc ? wcPath : null,
+                target: baseCatTarget,
                 relPath,
-                revision: result.revision,
+                revision: result.leftLabel,
               },
               mode,
               { platform, pickerTitle: dict.diff.openWithPickerTitle }
@@ -187,10 +259,10 @@ export function CompareRevisionModal({
           } else {
             await openDiffSideInExternalApp(
               {
-                wcPath,
-                target: joinPath(wcPath, relPath),
+                wcPath: hasWc ? wcPath : null,
+                target: rightIsWorking ? joinPath(wcPath, relPath) : baseCatTarget,
                 relPath,
-                revision: null,
+                revision: rightIsWorking ? null : result.rightLabel,
               },
               mode,
               { platform, pickerTitle: dict.diff.openWithPickerTitle }
@@ -201,7 +273,9 @@ export function CompareRevisionModal({
         }
       },
     };
-  }, [result, wcPath, relPath, repoTargetUrl, platform, externalEditor, dict.diff, onError]);
+  }, [result, hasWc, wcPath, relPath, repoTargetUrl, platform, externalEditor, dict.diff, onError]);
+
+  const canSwap = rightInput.trim().toUpperCase() !== "WORKING" && Boolean(leftInput.trim() && rightInput.trim());
 
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -232,45 +306,89 @@ export function CompareRevisionModal({
           </div>
         </div>
 
-        {/* Revision picker bar */}
+        {/* Dual Revision Picker Bar (Left Rev vs Right Rev / WORKING) */}
         <div className="compare-bar">
           <div className="compare-bar-group">
-            <span className="compare-bar-label">{dict.compare.revLabel}</span>
+            <span className="compare-bar-label">{dict.compare.leftRevLabel}</span>
             <input
-              ref={revInputRef}
+              ref={leftInputRef}
               className="input sm mono"
-              style={{ width: 220 }}
+              style={{ width: 132 }}
               placeholder={dict.compare.revPlaceholder}
-              value={revInput}
-              onChange={(e) => setRevInput(e.target.value)}
+              value={leftInput}
+              onFocus={() => setPickSide("left")}
+              onChange={(e) => setLeftInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !comparing && revInput.trim()) {
-                  void runCompare(revInput, ignoreWs, showFullFile);
+                if (e.key === "Enter" && !comparing && leftInput.trim()) {
+                  void runCompare(leftInput, rightInput, ignoreWs, showFullFile);
                 }
               }}
             />
-            <button
-              className="btn sm primary"
-              disabled={comparing || !revInput.trim()}
-              onClick={() => void runCompare(revInput, ignoreWs, showFullFile)}
-            >
-              {comparing ? <Spinner size={12} /> : <GitCompare size={12} />}
-              <span>{comparing ? dict.compare.comparing : dict.compare.runBtn}</span>
-            </button>
+            <div className="compare-bar-presets">
+              {LEFT_PRESETS.map((preset) => (
+                <button
+                  key={`l-${preset}`}
+                  type="button"
+                  className={`chip mono ${activeLeftRev === preset ? "active" : ""}`}
+                  disabled={comparing}
+                  onClick={() => void runCompare(preset, rightInput, ignoreWs, showFullFile)}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="compare-bar-presets">
-            {PRESET_REVS.map((preset) => (
-              <button
-                key={preset}
-                className={`chip mono ${activeRev === preset ? "active" : ""}`}
-                disabled={comparing}
-                onClick={() => void runCompare(preset, ignoreWs, showFullFile)}
-              >
-                {preset}
-              </button>
-            ))}
+          <button
+            type="button"
+            className="btn sm ghost"
+            disabled={comparing || !canSwap}
+            onClick={swapSides}
+            title={dict.compare.swapRevs}
+            style={{ padding: "0 6px" }}
+          >
+            <ArrowLeftRight size={13} />
+          </button>
+
+          <div className="compare-bar-group">
+            <span className="compare-bar-label">{dict.compare.rightRevLabel}</span>
+            <input
+              className="input sm mono"
+              style={{ width: 132 }}
+              placeholder={dict.compare.rightRevPlaceholder}
+              value={rightInput}
+              onFocus={() => setPickSide("right")}
+              onChange={(e) => setRightInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !comparing && leftInput.trim()) {
+                  void runCompare(leftInput, rightInput, ignoreWs, showFullFile);
+                }
+              }}
+            />
+            <div className="compare-bar-presets">
+              {rightPresets.map((preset) => (
+                <button
+                  key={`r-${preset}`}
+                  type="button"
+                  className={`chip mono ${activeRightRev === preset ? "active" : ""}`}
+                  disabled={comparing}
+                  onClick={() => void runCompare(leftInput, preset, ignoreWs, showFullFile)}
+                >
+                  {preset === "WORKING" ? dict.diff.workingCopyLabel : preset}
+                </button>
+              ))}
+            </div>
           </div>
+
+          <button
+            className="btn sm primary"
+            disabled={comparing || !leftInput.trim() || !rightInput.trim()}
+            onClick={() => void runCompare(leftInput, rightInput, ignoreWs, showFullFile)}
+            style={{ marginLeft: "auto" }}
+          >
+            {comparing ? <Spinner size={12} /> : <GitCompare size={12} />}
+            <span>{comparing ? dict.compare.comparing : dict.compare.runBtn}</span>
+          </button>
 
           {comparing && <IndeterminateBar subtle className="overlay-bar" />}
         </div>
@@ -294,7 +412,26 @@ export function CompareRevisionModal({
                   <RefreshCw size={11} className={historyLoading ? "spin" : ""} />
                 </button>
               </div>
-              <div className="compare-history-hint">{dict.compare.historyHint}</div>
+              <div className="compare-history-pick-row">
+                <div className="segmented" style={{ width: "100%" }}>
+                  <button
+                    type="button"
+                    className={`seg-btn ${pickSide === "left" ? "active" : ""}`}
+                    style={{ flex: 1, justifyContent: "center" }}
+                    onClick={() => setPickSide("left")}
+                  >
+                    {dict.compare.pickForLeft}
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${pickSide === "right" ? "active" : ""}`}
+                    style={{ flex: 1, justifyContent: "center" }}
+                    onClick={() => setPickSide("right")}
+                  >
+                    {dict.compare.pickForRight}
+                  </button>
+                </div>
+              </div>
               <div className="list-scroll compare-history-list">
                 {historyLoading ? (
                   <ViewSkeleton variant="cards" label={dict.compare.historyLoading} rows={6} />
@@ -305,20 +442,58 @@ export function CompareRevisionModal({
                 ) : (
                   historyLogs.map((entry) => {
                     const revTag = `r${entry.revision}`;
-                    const isSelected = activeRev === revTag;
+                    const isLeft = activeLeftRev === revTag;
+                    const isRight = activeRightRev === revTag;
                     const firstLine = entry.message.split("\n")[0] || "(no message)";
                     return (
-                      <button
+                      <div
                         key={entry.revision}
-                        type="button"
-                        className={`compare-history-item ${isSelected ? "active" : ""}`}
-                        onClick={() =>
-                          void runCompare(String(entry.revision), ignoreWs, showFullFile)
-                        }
+                        role="button"
+                        tabIndex={0}
+                        className={`compare-history-item ${isLeft || isRight ? "active" : ""}`}
+                        onClick={() => applyHistoryRev(String(entry.revision), pickSide)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            applyHistoryRev(String(entry.revision), pickSide);
+                          }
+                        }}
                         title={`${revTag} · ${entry.author} · ${formatShortDate(entry.date)}\n${entry.message}`}
                       >
                         <div className="compare-history-item-top">
-                          <span className="mono compare-history-rev">{revTag}</span>
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                            <span className="mono compare-history-rev">{revTag}</span>
+                            {isLeft && (
+                              <span className="diff-side-badge left">{dict.diff.leftPrefix}</span>
+                            )}
+                            {isRight && (
+                              <span className="diff-side-badge right">{dict.diff.rightPrefix}</span>
+                            )}
+                          </span>
+                          <span className="compare-history-quick-btns">
+                            <button
+                              type="button"
+                              className="compare-quick-pill"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                applyHistoryRev(String(entry.revision), "left");
+                              }}
+                              title={dict.compare.pickForLeft}
+                            >
+                              {dict.compare.setLeft}
+                            </button>
+                            <button
+                              type="button"
+                              className="compare-quick-pill"
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                applyHistoryRev(String(entry.revision), "right");
+                              }}
+                              title={dict.compare.pickForRight}
+                            >
+                              {dict.compare.setRight}
+                            </button>
+                          </span>
                           <span className="compare-history-date mono">
                             {formatShortDate(entry.date)}
                           </span>
@@ -327,7 +502,7 @@ export function CompareRevisionModal({
                         {entry.author && (
                           <div className="compare-history-author">{entry.author}</div>
                         )}
-                      </button>
+                      </div>
                     );
                   })
                 )}
@@ -355,15 +530,15 @@ export function CompareRevisionModal({
                 onToggleIgnoreWhitespace={() => {
                   const next = !ignoreWs;
                   setIgnoreWs(next);
-                  if (activeRev) {
-                    void runCompare(activeRev, next, showFullFile);
+                  if (activeLeftRev) {
+                    void runCompare(activeLeftRev, activeRightRev, next, showFullFile);
                   }
                 }}
                 onToggleShowFullFile={() => {
                   const next = !showFullFile;
                   onToggleShowFullFile();
-                  if (activeRev) {
-                    void runCompare(activeRev, ignoreWs, next);
+                  if (activeLeftRev) {
+                    void runCompare(activeLeftRev, activeRightRev, ignoreWs, next);
                   }
                 }}
               />

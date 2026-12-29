@@ -124,6 +124,7 @@ pub fn run() {
             commands::svn_diff_revisions,
             commands::svn_image_diff,
             commands::svn_compare_file_revision,
+            commands::svn_diff_summary,
             commands::svn_materialize_file,
             commands::svn_log,
             commands::svn_list,

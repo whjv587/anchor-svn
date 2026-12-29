@@ -27,6 +27,13 @@ interface RepoBrowserProps {
   initialUrl: string;
   activeWcUrl?: string | null;
   onCompareWithWc?: (relPath: string, fullUrl: string, rev: string) => void;
+  onCompareRevisions?: (opts: {
+    target: string;
+    isFile: boolean;
+    relPath?: string;
+    initialLeftRev?: string;
+    initialRightRev?: string;
+  }) => void;
   onCheckoutUrl: (url: string) => void;
   onExportUrl: (url: string) => void;
   onBranchUrl: (url: string) => void;
@@ -40,6 +47,7 @@ export function RepoBrowser({
   initialUrl,
   activeWcUrl,
   onCompareWithWc,
+  onCompareRevisions,
   onCheckoutUrl,
   onExportUrl,
   onBranchUrl,
@@ -294,6 +302,27 @@ export function RepoBrowser({
             <History size={13} />
             {dict.repo.viewLog}
           </button>
+          {onCompareRevisions && (
+            <button
+              className="btn sm"
+              onClick={() => {
+                const targetUrl = selected ? selected.fullUrl : currentUrl;
+                const isFile = selected?.kind === "file";
+                const rightRev = revInput.trim() || "HEAD";
+                onCompareRevisions({
+                  target: targetUrl,
+                  isFile,
+                  relPath: isFile ? (selectedWcRelPath ?? selected?.name) : undefined,
+                  initialLeftRev: "PREV",
+                  initialRightRev: rightRev,
+                });
+              }}
+              title={dict.repo.compareRevs}
+            >
+              <GitCompare size={13} />
+              <span>{dict.repo.compareRevs}</span>
+            </button>
+          )}
           <button
             className="btn sm"
             onClick={() => onExportUrl(selected ? selected.fullUrl : currentUrl)}

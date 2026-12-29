@@ -99,6 +99,7 @@ import { DialogModal } from "./components/modals/DialogModal";
 import { PatchExportModal } from "./components/modals/PatchExportModal";
 import { SettingsModal } from "./components/modals/SettingsModal";
 import { CompareRevisionModal } from "./components/modals/CompareRevisionModal";
+import { RevisionCompareModal } from "./components/modals/RevisionCompareModal";
 
 interface Toast {
   id: string;
@@ -127,6 +128,15 @@ type ModalState =
       relPath: string;
       repoTargetUrl?: string | null;
       initialRevision?: string | null;
+      initialRightRevision?: string | null;
+    }
+  | {
+      type: "revisionCompare";
+      target: string;
+      wcPath?: string | null;
+      scopeLabel: string;
+      initialLeftRev?: string | null;
+      initialRightRev?: string | null;
     }
   | { type: "settings" };
 
@@ -1367,21 +1377,44 @@ export default function App() {
     relPath: string,
     opts?: {
       initialRevision?: string | null;
+      initialRightRevision?: string | null;
       repoTargetUrl?: string | null;
       itemStatus?: string | null;
+      wcPathOverride?: string | null;
     }
   ) => {
-    if (!activeWcPath) return;
+    const resolvedWcPath =
+      opts?.wcPathOverride !== undefined ? (opts.wcPathOverride ?? "") : (activeWcPath ?? "");
+    if (!resolvedWcPath && !opts?.repoTargetUrl) return;
     if (opts?.itemStatus === "unversioned" || opts?.itemStatus === "ignored") {
       notify(dict.compare.unversionedWarn, "warn");
       return;
     }
     setModal({
       type: "compareRevision",
-      wcPath: activeWcPath,
+      wcPath: resolvedWcPath,
       relPath,
       repoTargetUrl: opts?.repoTargetUrl ?? null,
       initialRevision: opts?.initialRevision ?? null,
+      initialRightRevision: opts?.initialRightRevision ?? null,
+    });
+  };
+
+  const openRevisionCompare = (opts: {
+    target: string;
+    wcPath?: string | null;
+    scopeLabel: string;
+    initialLeftRev?: string | null;
+    initialRightRev?: string | null;
+  }) => {
+    if (!opts.target.trim()) return;
+    setModal({
+      type: "revisionCompare",
+      target: opts.target,
+      wcPath: opts.wcPath ?? null,
+      scopeLabel: opts.scopeLabel,
+      initialLeftRev: opts.initialLeftRev ?? null,
+      initialRightRev: opts.initialRightRev ?? null,
     });
   };
 
@@ -1616,6 +1649,23 @@ export default function App() {
               icon: <GitCompare size={13} />,
               onClick: () => {
                 openCompareRevision(entry.relPath, { itemStatus: entry.itemStatus });
+              },
+            },
+          ]
+        : !isUnversioned && !isIgnored
+        ? [
+            {
+              id: "compare-dir-revs",
+              label: dict.status.ctxCompareDirRevs,
+              icon: <GitCompare size={13} />,
+              onClick: () => {
+                openRevisionCompare({
+                  target: entry.path,
+                  wcPath,
+                  scopeLabel: entry.relPath || baseName(entry.path),
+                  initialLeftRev: "BASE",
+                  initialRightRev: "HEAD",
+                });
               },
             },
           ]
@@ -2663,6 +2713,16 @@ export default function App() {
         }
         onMerge={() => setModal({ type: "merge" })}
         onSwitch={() => setModal({ type: "switch" })}
+        onCompareRevs={() => {
+          if (!activeWcPath) return;
+          openRevisionCompare({
+            target: activeWcPath,
+            wcPath: activeWcPath,
+            scopeLabel: activeWcBookmark?.label?.trim() || baseName(activeWcPath),
+            initialLeftRev: "BASE",
+            initialRightRev: "HEAD",
+          });
+        }}
         onCleanup={() => setModal({ type: "cleanup", tab: "cleanup" })}
         onToggleActivity={() => setActivityOpen((v) => !v)}
         onToggleLang={toggleLang}
@@ -2750,6 +2810,16 @@ export default function App() {
                   onToggleShowFullFile={toggleDiffShowFullFile}
                   platform={platform}
                   externalEditor={config?.settings.externalEditor}
+                  onOpenRevisionCompare={(leftRev, rightRev) => {
+                    const t = logTarget || activeRepoUrl;
+                    openRevisionCompare({
+                      target: t,
+                      wcPath: null,
+                      scopeLabel: t,
+                      initialLeftRev: leftRev,
+                      initialRightRev: rightRev,
+                    });
+                  }}
                   onBranchFromRev={(rev) =>
                     setModal({ type: "branchTag", sourceUrl: logTarget || activeRepoUrl, revision: String(rev) })
                   }
@@ -2762,6 +2832,24 @@ export default function App() {
                 <RepoBrowser
                   dict={dict}
                   initialUrl={activeRepoUrl}
+                  onCompareRevisions={(opts) => {
+                    if (opts.isFile) {
+                      openCompareRevision(opts.relPath || baseName(opts.target), {
+                        wcPathOverride: "",
+                        repoTargetUrl: opts.target,
+                        initialRevision: opts.initialLeftRev ?? "PREV",
+                        initialRightRevision: opts.initialRightRev ?? "HEAD",
+                      });
+                    } else {
+                      openRevisionCompare({
+                        target: opts.target,
+                        wcPath: null,
+                        scopeLabel: opts.target,
+                        initialLeftRev: opts.initialLeftRev ?? "PREV",
+                        initialRightRev: opts.initialRightRev ?? "HEAD",
+                      });
+                    }
+                  }}
                   onCheckoutUrl={(url) => setModal({ type: "checkout", initialUrl: url })}
                   onExportUrl={(url) => setModal({ type: "export", source: url })}
                   onBranchUrl={(url) => setModal({ type: "branchTag", sourceUrl: url })}
@@ -2888,6 +2976,20 @@ export default function App() {
                       repoTargetUrl: mapped.repoTargetUrl,
                     });
                   }}
+                  onOpenRevisionCompare={(leftRev, rightRev) => {
+                    const t = logTarget || activeWcPath;
+                    const scope =
+                      t === activeWcPath
+                        ? activeWcBookmark?.label?.trim() || baseName(activeWcPath)
+                        : t;
+                    openRevisionCompare({
+                      target: t,
+                      wcPath: activeWcPath,
+                      scopeLabel: scope,
+                      initialLeftRev: leftRev,
+                      initialRightRev: rightRev,
+                    });
+                  }}
                   onPathContextMenu={openLogPathContextMenu}
                   onUpdateToRev={(rev) => void handleUpdate(String(rev))}
                   onReverseMerge={(rev) => setModal({ type: "merge", initialRevRange: `-${rev}` })}
@@ -2930,6 +3032,28 @@ export default function App() {
                       initialRevision: rev,
                       repoTargetUrl: fullUrl,
                     });
+                  }}
+                  onCompareRevisions={(opts) => {
+                    if (opts.isFile) {
+                      const wcUrlBase = activeWcInfo?.url?.trim().replace(/\/+$/, "");
+                      const inActiveWc = Boolean(
+                        activeWcPath && wcUrlBase && opts.target.startsWith(`${wcUrlBase}/`)
+                      );
+                      openCompareRevision(opts.relPath || baseName(opts.target), {
+                        wcPathOverride: inActiveWc ? activeWcPath : "",
+                        repoTargetUrl: opts.target,
+                        initialRevision: opts.initialLeftRev ?? "PREV",
+                        initialRightRevision: opts.initialRightRev ?? "HEAD",
+                      });
+                    } else {
+                      openRevisionCompare({
+                        target: opts.target,
+                        wcPath: activeWcPath,
+                        scopeLabel: opts.target,
+                        initialLeftRev: opts.initialLeftRev ?? "PREV",
+                        initialRightRev: opts.initialRightRev ?? "HEAD",
+                      });
+                    }
                   }}
                   onCheckoutUrl={(url) => setModal({ type: "checkout", initialUrl: url })}
                   onExportUrl={(url) => setModal({ type: "export", source: url })}
@@ -3300,6 +3424,24 @@ export default function App() {
           relPath={modal.relPath}
           repoTargetUrl={modal.repoTargetUrl}
           initialRevision={modal.initialRevision}
+          initialRightRevision={modal.initialRightRevision}
+          showFullFile={showFullFile}
+          onToggleShowFullFile={toggleDiffShowFullFile}
+          platform={platform}
+          externalEditor={config?.settings.externalEditor}
+          onError={handleError}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === "revisionCompare" && (
+        <RevisionCompareModal
+          dict={dict}
+          target={modal.target}
+          wcPath={modal.wcPath}
+          scopeLabel={modal.scopeLabel}
+          initialLeftRev={modal.initialLeftRev}
+          initialRightRev={modal.initialRightRev}
           showFullFile={showFullFile}
           onToggleShowFullFile={toggleDiffShowFullFile}
           platform={platform}
