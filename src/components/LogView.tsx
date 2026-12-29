@@ -191,12 +191,8 @@ export function LogView({
     const cached = wcCache.getLogCache(cacheKey);
     if (cached && cached.entries.length > 0) {
       applyLogItems(cached.entries);
-      // SWR: if fresh and clean (within 15s), skip redundant server round-trip
-      const age = Date.now() - cached.updatedAt;
-      if (!cached.dirty && age < 15_000 && cached.limit >= limit) {
-        setLoading(false);
-        return;
-      }
+      // SWR: show cached commits immediately, then silently refresh from HEAD so
+      // commits made externally or by other agents always show up without manual retry.
       void loadLogs(Math.max(limit, cached.limit), search, false);
     } else {
       setLogs([]);

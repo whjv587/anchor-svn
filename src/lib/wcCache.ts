@@ -61,6 +61,7 @@ const wcStore = new Map<string, WcCacheRecord>();
 const logStore = new Map<string, LogCacheEntry>();
 const propsStore = new Map<string, PropsCacheEntry>();
 const diskStatsStore = new Map<string, DiskStatsCacheEntry>();
+let logEpoch = 0;
 
 const MAX_LOG_CACHE_ENTRIES = 24;
 const MAX_PROPS_CACHE_ENTRIES = 48;
@@ -181,6 +182,7 @@ export const wcCache = {
     }
 
     if (opts?.includeLog) {
+      logEpoch += 1;
       const wcUrl = rec?.info?.url?.replace(/\/+$/, "");
       for (const [key, entry] of logStore.entries()) {
         if (
@@ -235,6 +237,10 @@ export const wcCache = {
   },
 
   // Log cache
+  getLogEpoch(): number {
+    return logEpoch;
+  },
+
   buildLogKey(
     target: string,
     stopOnCopy: boolean,

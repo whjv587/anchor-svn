@@ -6,6 +6,7 @@ import { fmt } from "../i18n";
 import type { LogEntry } from "../types/svn";
 import { formatShortDate } from "../lib/format";
 import { api, parseStructuredError } from "../lib/tauri";
+import { wcCache } from "../lib/wcCache";
 import { Spinner } from "./LoadingUI";
 
 const INITIAL_PAGE_SIZE = 25;
@@ -16,6 +17,7 @@ interface CachedLogPage {
   entries: LogEntry[];
   hasMore: boolean;
   fetchedAt: number;
+  logEpoch: number;
 }
 
 const recentLogCache = new Map<string, CachedLogPage>();
@@ -140,8 +142,14 @@ export function RevisionPicker({
         setLoadError(null);
         return;
       }
+      const currentEpoch = wcCache.getLogEpoch();
       const cached = recentLogCache.get(cleanTarget);
-      if (!force && cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+      if (
+        !force &&
+        cached &&
+        cached.logEpoch === currentEpoch &&
+        Date.now() - cached.fetchedAt < CACHE_TTL_MS
+      ) {
         setEntries(cached.entries);
         setHasMore(cached.hasMore);
         setLoadError(null);
@@ -161,6 +169,7 @@ export function RevisionPicker({
           entries: list,
           hasMore: more,
           fetchedAt: Date.now(),
+          logEpoch: wcCache.getLogEpoch(),
         });
         lastLoadedTargetRef.current = cleanTarget;
         setEntries(list);
@@ -201,6 +210,7 @@ export function RevisionPicker({
         entries: merged,
         hasMore: more,
         fetchedAt: Date.now(),
+        logEpoch: wcCache.getLogEpoch(),
       });
       setEntries(merged);
       setHasMore(more);
@@ -259,10 +269,15 @@ export function RevisionPicker({
     [cleanTarget]
   );
 
-  // Load recent logs whenever popover opens or target changes while open
+  // Load recent logs whenever popover opens, target changes, or log cache epoch advances
   useEffect(() => {
     if (!open) return;
-    if (lastLoadedTargetRef.current !== cleanTarget || entries.length === 0) {
+    const cached = cleanTarget ? recentLogCache.get(cleanTarget) : undefined;
+    const stale =
+      !cached ||
+      cached.logEpoch !== wcCache.getLogEpoch() ||
+      Date.now() - cached.fetchedAt >= CACHE_TTL_MS;
+    if (lastLoadedTargetRef.current !== cleanTarget || entries.length === 0 || stale) {
       setRemoteResults(null);
       void loadInitialLogs(false);
     }

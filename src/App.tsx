@@ -875,7 +875,7 @@ export default function App() {
     const unlisten = listen<string>("wc:fs-changed", (ev) => {
       const changedWc = ev.payload;
       if (!changedWc) return;
-      wcCache.markWcDirty(changedWc, { includeProps: true, includeDiskStats: true });
+      wcCache.markWcDirty(changedWc, { includeLog: true, includeProps: true, includeDiskStats: true });
 
       const changedWcBusy = activeOpsRef.current.some(
         (op) => !op.background && (!op.wcPath || op.wcPath === changedWc)

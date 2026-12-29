@@ -1505,8 +1505,7 @@ impl SvnClient {
         .await
     }
 
-    pub async fn log_with_task(
-        &self,
+    pub fn build_log_args(
         target: &str,
         limit: u32,
         start_rev: Option<&str>,
@@ -1514,9 +1513,8 @@ impl SvnClient {
         stop_on_copy: bool,
         use_merge_history: bool,
         search: Option<&str>,
-        auth: Option<&AuthOptions>,
-        task_id: Option<String>,
-    ) -> Result<Vec<LogEntry>, SvnError> {
+        default_head_range_for_local: bool,
+    ) -> (Vec<String>, bool) {
         let mut args = vec![
             "log".to_string(),
             "-v".to_string(),
@@ -1530,12 +1528,27 @@ impl SvnClient {
         if use_merge_history {
             args.push("-g".to_string());
         }
-        if let (Some(s), Some(e)) = (start_rev, end_rev) {
-            if !s.trim().is_empty() && !e.trim().is_empty() {
-                args.push("-r".to_string());
-                args.push(format!("{}:{}", s.trim(), e.trim()));
+
+        let explicit_range = match (start_rev, end_rev) {
+            (Some(s), Some(e)) if !s.trim().is_empty() && !e.trim().is_empty() => {
+                Some(format!("{}:{}", s.trim(), e.trim()))
             }
+            _ => None,
+        };
+
+        let mut used_default_head_range = false;
+        if let Some(range) = explicit_range {
+            args.push("-r".to_string());
+            args.push(range);
+        } else if default_head_range_for_local && !target.trim().contains("://") {
+            // Subversion defaults `svn log <wc_path>` to `-r BASE:1`, hiding commits newer than
+            // the WC root's BASE revision (e.g. commits made externally or without `svn update`).
+            // Query `-r HEAD:1` so local working copies see the latest repository history just like URLs.
+            args.push("-r".to_string());
+            args.push("HEAD:1".to_string());
+            used_default_head_range = true;
         }
+
         if let Some(q) = search {
             let qt = q.trim();
             if !qt.is_empty() {
@@ -1544,8 +1557,75 @@ impl SvnClient {
             }
         }
         args.push(target.to_string());
+        (args, used_default_head_range)
+    }
 
-        let (xml, _) = self.runner.run_text(args, auth, None, task_id, false).await?;
+    pub async fn log_with_task(
+        &self,
+        target: &str,
+        limit: u32,
+        start_rev: Option<&str>,
+        end_rev: Option<&str>,
+        stop_on_copy: bool,
+        use_merge_history: bool,
+        search: Option<&str>,
+        auth: Option<&AuthOptions>,
+        task_id: Option<String>,
+    ) -> Result<Vec<LogEntry>, SvnError> {
+        let (args, used_default_head_range) = Self::build_log_args(
+            target,
+            limit,
+            start_rev,
+            end_rev,
+            stop_on_copy,
+            use_merge_history,
+            search,
+            true,
+        );
+
+        let xml = match self
+            .runner
+            .run_text(args, auth, None, task_id.clone(), false)
+            .await
+        {
+            Ok((xml, _)) => xml,
+            Err(SvnError::CommandFailed { stderr, .. }) if used_default_head_range => {
+                let lower = stderr.to_lowercase();
+                let should_fallback_to_base = stderr.contains("E160006")
+                    || stderr.contains("E160013")
+                    || stderr.contains("E195012")
+                    || stderr.contains("E200009")
+                    || lower.contains("no such revision")
+                    || lower.contains("file not found")
+                    || lower.contains("path not found")
+                    || lower.contains("unable to find repository location")
+                    || lower.contains("was not found in the repository");
+                if !should_fallback_to_base {
+                    return Err(SvnError::CommandFailed {
+                        code: None,
+                        stderr,
+                        command: "svn log".to_string(),
+                    });
+                }
+                let (fallback_args, _) = Self::build_log_args(
+                    target,
+                    limit,
+                    start_rev,
+                    end_rev,
+                    stop_on_copy,
+                    use_merge_history,
+                    search,
+                    false,
+                );
+                let (fallback_xml, _) = self
+                    .runner
+                    .run_text(fallback_args, auth, None, task_id, false)
+                    .await?;
+                fallback_xml
+            }
+            Err(e) => return Err(e),
+        };
+
         parse_log_xml(&xml)
     }
 
@@ -2321,5 +2401,49 @@ mod tests {
         );
         assert_eq!(rel3, "docs/README.md");
         assert_eq!(full3, "https://svn.example.com/repo/trunk/docs/README.md");
+    }
+
+    #[test]
+    fn builds_log_args_with_head_range_for_local_wc_paths() {
+        let (local_args, used_default) = SvnClient::build_log_args(
+            "/Users/dev/project",
+            100,
+            None,
+            None,
+            false,
+            false,
+            None,
+            true,
+        );
+        assert!(used_default);
+        assert!(local_args.windows(2).any(|w| w == ["-r", "HEAD:1"]));
+
+        // Remote URLs already default to HEAD:1 in SVN without forcing -r
+        let (url_args, used_url_default) = SvnClient::build_log_args(
+            "https://svn.example.com/repo/trunk",
+            100,
+            None,
+            None,
+            false,
+            false,
+            None,
+            true,
+        );
+        assert!(!used_url_default);
+        assert!(!url_args.iter().any(|a| a == "-r"));
+
+        // Explicit revision ranges are preserved verbatim
+        let (explicit_args, used_explicit) = SvnClient::build_log_args(
+            "/Users/dev/project",
+            30,
+            Some("99"),
+            Some("1"),
+            false,
+            false,
+            None,
+            true,
+        );
+        assert!(!used_explicit);
+        assert!(explicit_args.windows(2).any(|w| w == ["-r", "99:1"]));
     }
 }
