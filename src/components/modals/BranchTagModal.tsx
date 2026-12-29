@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import { makeBranchUrl } from "../../lib/format";
 import { ModalProgressStrip, Spinner } from "../LoadingUI";
+import { RevisionPicker } from "../RevisionPicker";
 
 interface BranchTagModalProps {
   dict: I18nDict;
@@ -80,7 +81,16 @@ export function BranchTagModal({ dict, sourceUrl, revision = "", liveDetail, onS
 
           <div className="form-field">
             <label className="form-label">{dict.common.revision} ({dict.common.optional})</label>
-            <input className="input mono" value={rev} disabled={submitting} onChange={(e) => setRev(e.target.value)} placeholder="HEAD" />
+            <RevisionPicker
+              dict={dict}
+              value={rev}
+              onChange={setRev}
+              target={src.trim() || sourceUrl}
+              presets={["HEAD"]}
+              format="numeric"
+              placeholder="HEAD"
+              disabled={submitting}
+            />
           </div>
 
           <div className="form-field">

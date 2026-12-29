@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import type { CommandOutputResult, MergeOptions } from "../../types/svn";
 import { ModalProgressStrip, Spinner } from "../LoadingUI";
+import { RevisionPicker } from "../RevisionPicker";
 
 interface MergeModalProps {
   dict: I18nDict;
@@ -110,7 +111,17 @@ export function MergeModal({
               {mode === "range" && (
                 <div className="form-field">
                   <label className="form-label">{dict.modals.merge.revRange}</label>
-                  <input className="input mono" placeholder="e.g. 12 or -12 or 10-15" value={revRange} disabled={busy} onChange={(e) => setRevRange(e.target.value)} />
+                  <RevisionPicker
+                    dict={dict}
+                    mode="range"
+                    value={revRange}
+                    onChange={setRevRange}
+                    target={sourceUrl.trim() || currentUrl}
+                    presets={[]}
+                    format="numeric"
+                    placeholder="e.g. 12 or -12 or 10-15"
+                    disabled={busy}
+                  />
                 </div>
               )}
             </>
@@ -123,7 +134,16 @@ export function MergeModal({
                 </div>
                 <div className="form-field">
                   <label className="form-label">{dict.modals.merge.rev1}</label>
-                  <input className="input mono" value={rev1} disabled={busy} onChange={(e) => setRev1(e.target.value)} />
+                  <RevisionPicker
+                    dict={dict}
+                    value={rev1}
+                    onChange={setRev1}
+                    target={url1.trim() || currentUrl}
+                    presets={["HEAD"]}
+                    format="numeric"
+                    placeholder="HEAD"
+                    disabled={busy}
+                  />
                 </div>
               </div>
               <div className="form-grid-2">
@@ -133,7 +153,16 @@ export function MergeModal({
                 </div>
                 <div className="form-field">
                   <label className="form-label">{dict.modals.merge.rev2}</label>
-                  <input className="input mono" value={rev2} disabled={busy} onChange={(e) => setRev2(e.target.value)} />
+                  <RevisionPicker
+                    dict={dict}
+                    value={rev2}
+                    onChange={setRev2}
+                    target={url2.trim() || currentUrl}
+                    presets={["HEAD"]}
+                    format="numeric"
+                    placeholder="HEAD"
+                    disabled={busy}
+                  />
                 </div>
               </div>
             </>

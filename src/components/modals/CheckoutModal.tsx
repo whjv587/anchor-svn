@@ -4,6 +4,7 @@ import { Database, FolderOpen, X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import type { CheckoutOptions, SvnVersionInfo } from "../../types/svn";
 import { ModalProgressStrip, Spinner } from "../LoadingUI";
+import { RevisionPicker } from "../RevisionPicker";
 
 interface CheckoutModalProps {
   dict: I18nDict;
@@ -114,7 +115,16 @@ export function CheckoutModal({
           <div className="form-grid-2">
             <div className="form-field">
               <label className="form-label">{dict.common.revision}</label>
-              <input className="input mono" value={revision} disabled={submitting} onChange={(e) => setRevision(e.target.value)} />
+              <RevisionPicker
+                dict={dict}
+                value={revision}
+                onChange={setRevision}
+                target={url}
+                presets={["HEAD"]}
+                format="numeric"
+                placeholder="HEAD"
+                disabled={submitting}
+              />
             </div>
             <div className="form-field">
               <label className="form-label">{dict.modals.checkout.depth}</label>

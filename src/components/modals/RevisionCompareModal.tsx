@@ -24,6 +24,7 @@ import { api } from "../../lib/tauri";
 import { openDiffSideInExternalApp } from "../../lib/openDiffFile";
 import { DiffViewer, type DiffCompareContext, type DiffSideOpenConfig } from "../DiffViewer";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "../LoadingUI";
+import { RevisionPicker } from "../RevisionPicker";
 
 interface RevisionCompareModalProps {
   dict: I18nDict;
@@ -445,16 +446,25 @@ export function RevisionCompareModal({
         >
           <div className="compare-bar-group">
             <span className="compare-bar-label">{dict.compare.leftRevLabel}</span>
-            <input
-              type="text"
-              className="input sm mono"
-              style={{ width: 126 }}
+            <RevisionPicker
+              dict={dict}
+              size="sm"
+              style={{ width: 148 }}
+              target={target}
+              presets={leftPresets}
+              format="r-prefixed"
               value={leftInput}
-              onFocus={() => setLogPickSide("left")}
-              onChange={(e) => setLeftInput(e.target.value)}
+              disabled={summaryLoading}
+              onFocusInput={() => setLogPickSide("left")}
+              onChange={setLeftInput}
+              onCommit={(val) => {
+                if (!summaryLoading && val.trim()) {
+                  void runSummary(val, rightInput);
+                }
+              }}
               placeholder={dict.compare.revPlaceholder}
-              spellCheck={false}
-              aria-label={dict.compare.leftRevLabel}
+              ariaLabel={dict.compare.leftRevLabel}
+              onError={onError}
             />
             <div className="compare-bar-presets">
               {leftPresets.map((preset) => (
@@ -487,16 +497,25 @@ export function RevisionCompareModal({
 
           <div className="compare-bar-group">
             <span className="compare-bar-label">{dict.compare.rightRevLabel}</span>
-            <input
-              type="text"
-              className="input sm mono"
-              style={{ width: 126 }}
+            <RevisionPicker
+              dict={dict}
+              size="sm"
+              style={{ width: 148 }}
+              target={target}
+              presets={rightPresets}
+              format="r-prefixed"
               value={rightInput}
-              onFocus={() => setLogPickSide("right")}
-              onChange={(e) => setRightInput(e.target.value)}
+              disabled={summaryLoading}
+              onFocusInput={() => setLogPickSide("right")}
+              onChange={setRightInput}
+              onCommit={(val) => {
+                if (!summaryLoading && leftInput.trim()) {
+                  void runSummary(leftInput, val);
+                }
+              }}
               placeholder={dict.compare.rightRevPlaceholder}
-              spellCheck={false}
-              aria-label={dict.compare.rightRevLabel}
+              ariaLabel={dict.compare.rightRevLabel}
+              onError={onError}
             />
             <div className="compare-bar-presets">
               {rightPresets.map((preset) => (

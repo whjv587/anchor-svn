@@ -3,6 +3,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import { ModalProgressStrip, Spinner } from "../LoadingUI";
+import { RevisionPicker } from "../RevisionPicker";
 
 interface PatchExportModalProps {
   dict: I18nDict;
@@ -109,7 +110,16 @@ export function PatchExportModal({
               </div>
               <div className="form-field">
                 <label className="form-label">{dict.common.revision}</label>
-                <input className="input mono" value={revision} disabled={busy} onChange={(e) => setRevision(e.target.value)} />
+                <RevisionPicker
+                  dict={dict}
+                  value={revision}
+                  onChange={setRevision}
+                  target={src.trim()}
+                  presets={src.includes("://") ? ["HEAD"] : ["HEAD", "BASE", "WORKING"]}
+                  format="numeric"
+                  placeholder="HEAD"
+                  disabled={busy}
+                />
               </div>
             </>
           )}

@@ -21,6 +21,7 @@ import { formatBytes, formatShortDate, splitForMiddleEllipsis } from "../lib/for
 import { api } from "../lib/tauri";
 import { promptDialog } from "../lib/dialog";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
+import { RevisionPicker } from "./RevisionPicker";
 
 interface RepoBrowserProps {
   dict: I18nDict;
@@ -258,15 +259,21 @@ export function RepoBrowser({
               if (e.key === "Enter" && !loading) void loadDir(urlInput);
             }}
           />
-          <input
-            className="input sm mono"
-            style={{ width: 82 }}
+          <RevisionPicker
+            dict={dict}
+            size="sm"
+            style={{ width: 118, flexShrink: 0 }}
+            target={urlInput.trim() || currentUrl}
+            presets={["HEAD"]}
+            format="numeric"
             value={revInput}
-            onChange={(e) => setRevInput(e.target.value)}
+            disabled={loading}
             placeholder="HEAD"
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !loading) void loadDir(urlInput, revInput);
+            onChange={setRevInput}
+            onCommit={(val) => {
+              if (!loading) void loadDir(urlInput, val);
             }}
+            onError={onError}
           />
           <button className="btn sm primary" onClick={() => void loadDir(urlInput, revInput)} disabled={loading}>
             <span>{dict.repo.go}</span>

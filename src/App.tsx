@@ -2648,9 +2648,34 @@ export default function App() {
       focusedEntry.itemStatus !== "deleted" && focusedEntry.itemStatus !== "missing";
     const fullTarget = joinPath(activeWcPath, focusedEntry.relPath);
     const relPath = focusedEntry.relPath;
+
+    let baseRevNum: number | null = null;
+    if (leftAvailable) {
+      if (focusedEntry.revision != null && focusedEntry.revision > 0) {
+        baseRevNum = focusedEntry.revision;
+      } else {
+        const oldHeader = diff?.files?.[0]?.oldHeader ?? "";
+        const m = oldHeader.match(/\(revision\s+(\d+)\)/i);
+        if (m) {
+          baseRevNum = Number(m[1]);
+        } else if (activeWcInfo?.revision && activeWcInfo.revision > 0) {
+          baseRevNum = activeWcInfo.revision;
+        }
+      }
+    }
+    const leftRevBadge = baseRevNum != null ? `r${baseRevNum}` : null;
+    const leftRevTooltip =
+      baseRevNum != null
+        ? focusedEntry.commitRev && focusedEntry.commitRev !== baseRevNum
+          ? `BASE: r${baseRevNum} · Last Changed: r${focusedEntry.commitRev}`
+          : `BASE: r${baseRevNum}`
+        : null;
+
     return {
       leftLabel: dict.diff.oldSide,
       rightLabel: dict.diff.newSide,
+      leftRevBadge,
+      leftRevTooltip,
       leftAvailable,
       rightAvailable,
       leftReadOnly: true,
@@ -2675,7 +2700,9 @@ export default function App() {
     };
   }, [
     activeWcPath,
+    activeWcInfo?.revision,
     focusedEntry,
+    diff,
     config?.settings.externalEditor,
     dict.diff.oldSide,
     dict.diff.newSide,

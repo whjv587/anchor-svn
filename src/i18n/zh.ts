@@ -671,6 +671,27 @@ export const zh = {
     groupDeleted: "分组已删除，条目已回到未分组",
     movedToGroup: "已更新分组归属",
   },
+  revPicker: {
+    openTooltip: "浏览最近提交版本",
+    searchPlaceholder: "搜索版本号、提交说明或作者…",
+    recentTitle: "最近提交",
+    searchResultsTitle: "搜索结果",
+    loading: "正在加载提交记录…",
+    loadingMore: "正在加载更多版本…",
+    loadMore: "加载更多历史版本",
+    noMore: "已加载全部历史版本",
+    empty: "未找到匹配的提交记录",
+    noTarget: "请先填写仓库 URL 或路径以浏览最近提交版本",
+    searchRemote: "搜索全部历史",
+    useTypedRev: "直接使用 {rev}",
+    appendRange: "+ 追加",
+    presetHead: "仓库最新版本 (HEAD)",
+    presetBase: "工作副本基线 (BASE)",
+    presetPrev: "上一个版本 (PREV)",
+    presetWorking: "本地工作区 (WORKING)",
+    noMessage: "（无提交说明）",
+    filesChanged: "{count} 个文件",
+  },
 };
 
 export type I18nDict = typeof zh;

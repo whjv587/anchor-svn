@@ -44,6 +44,8 @@ export interface DiffCompareContext {
 export interface DiffSideOpenConfig {
   leftLabel?: string;
   rightLabel?: string;
+  leftRevBadge?: string | null;
+  leftRevTooltip?: string | null;
   leftAvailable?: boolean;
   rightAvailable?: boolean;
   leftReadOnly?: boolean;
@@ -1096,6 +1098,14 @@ export function DiffViewer({
                 <header>
                   <div style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                     <strong>{compareContext ? `${dict.diff.leftPrefix}: ${leftSideDisplay}` : dict.diff.oldImage}</strong>
+                    {!compareContext && openSideConfig?.leftRevBadge && (
+                      <span
+                        className="diff-side-rev-pill mono"
+                        title={openSideConfig.leftRevTooltip ?? openSideConfig.leftRevBadge}
+                      >
+                        {openSideConfig.leftRevBadge}
+                      </span>
+                    )}
                     <span className="mono" style={{ color: "var(--text-tertiary)" }}>
                       {imageDiff.oldBytes != null ? formatBytes(imageDiff.oldBytes) : "—"}
                     </span>
@@ -1181,69 +1191,80 @@ export function DiffViewer({
               (compareContext && viewMode === "side" && !file.isBinary) ||
                 (openSideConfig && !compareContext && !file.isPropertyOnly)
             );
+            const leftRevBadge = !compareContext ? openSideConfig?.leftRevBadge ?? null : null;
 
             return (
               <div key={`${file.path}-${fIdx}`} className="diff-file-card">
-                <div className="diff-file-header">
-                  <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {file.path}
-                  </span>
-                  <span className="mono" style={{ fontSize: 11.2, display: "inline-flex", gap: 6, flexShrink: 0 }}>
-                    {file.isBinary && <span className="st-badge st-unversioned">BIN</span>}
-                    {file.isPropertyOnly && <span className="st-badge st-incoming">PROP</span>}
-                    {file.additions > 0 && <span style={{ color: "var(--status-added)" }}>+{file.additions}</span>}
-                    {file.deletions > 0 && <span style={{ color: "var(--status-deleted)" }}>-{file.deletions}</span>}
-                  </span>
-                </div>
-
-                {showSideHeader && (
-                  <div className="diff-side-header">
-                    <div className="diff-side-col">
-                      <div className="diff-side-col-label">
-                        <span className="diff-side-badge left">{dict.diff.leftPrefix}</span>
-                        <span className="mono diff-side-title" title={leftSideDisplay}>
-                          {leftSideDisplay}
-                        </span>
-                      </div>
-                      {openSideConfig && !compareContext && (
-                        <SideOpenSplitButton
-                          dict={dict}
-                          side="left"
-                          menuKey={leftKey}
-                          openMenuKey={openMenuKey}
-                          setOpenMenuKey={setOpenMenuKey}
-                          available={leftCanOpen}
-                          readOnlyHint={openSideConfig.leftReadOnly ?? true}
-                          busy={openingKey === leftKey}
-                          externalEditor={openSideConfig.externalEditor}
-                          onTrigger={(mode) => void triggerOpenSide(leftKey, "left", mode, file)}
-                        />
-                      )}
-                    </div>
-                    <div className="diff-side-col">
-                      <div className="diff-side-col-label">
-                        <span className="diff-side-badge right">{dict.diff.rightPrefix}</span>
-                        <span className="diff-side-title" title={rightSideDisplay}>
-                          {rightSideDisplay}
-                        </span>
-                      </div>
-                      {openSideConfig && !compareContext && (
-                        <SideOpenSplitButton
-                          dict={dict}
-                          side="right"
-                          menuKey={rightKey}
-                          openMenuKey={openMenuKey}
-                          setOpenMenuKey={setOpenMenuKey}
-                          available={rightCanOpen}
-                          readOnlyHint={openSideConfig.rightReadOnly ?? false}
-                          busy={openingKey === rightKey}
-                          externalEditor={openSideConfig.externalEditor}
-                          onTrigger={(mode) => void triggerOpenSide(rightKey, "right", mode, file)}
-                        />
-                      )}
-                    </div>
+                <div className="diff-file-sticky-head">
+                  <div className="diff-file-header">
+                    <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {file.path}
+                    </span>
+                    <span className="mono" style={{ fontSize: 11.2, display: "inline-flex", gap: 6, flexShrink: 0 }}>
+                      {file.isBinary && <span className="st-badge st-unversioned">BIN</span>}
+                      {file.isPropertyOnly && <span className="st-badge st-incoming">PROP</span>}
+                      {file.additions > 0 && <span style={{ color: "var(--status-added)" }}>+{file.additions}</span>}
+                      {file.deletions > 0 && <span style={{ color: "var(--status-deleted)" }}>-{file.deletions}</span>}
+                    </span>
                   </div>
-                )}
+
+                  {showSideHeader && (
+                    <div className="diff-side-header">
+                      <div className="diff-side-col">
+                        <div className="diff-side-col-label">
+                          <span className="diff-side-badge left">{dict.diff.leftPrefix}</span>
+                          <span className="mono diff-side-title" title={leftSideDisplay}>
+                            {leftSideDisplay}
+                          </span>
+                          {leftRevBadge && (
+                            <span
+                              className="diff-side-rev-pill mono"
+                              title={openSideConfig?.leftRevTooltip ?? leftRevBadge}
+                            >
+                              {leftRevBadge}
+                            </span>
+                          )}
+                        </div>
+                        {openSideConfig && !compareContext && (
+                          <SideOpenSplitButton
+                            dict={dict}
+                            side="left"
+                            menuKey={leftKey}
+                            openMenuKey={openMenuKey}
+                            setOpenMenuKey={setOpenMenuKey}
+                            available={leftCanOpen}
+                            readOnlyHint={openSideConfig.leftReadOnly ?? true}
+                            busy={openingKey === leftKey}
+                            externalEditor={openSideConfig.externalEditor}
+                            onTrigger={(mode) => void triggerOpenSide(leftKey, "left", mode, file)}
+                          />
+                        )}
+                      </div>
+                      <div className="diff-side-col">
+                        <div className="diff-side-col-label">
+                          <span className="diff-side-badge right">{dict.diff.rightPrefix}</span>
+                          <span className="diff-side-title" title={rightSideDisplay}>
+                            {rightSideDisplay}
+                          </span>
+                        </div>
+                        {openSideConfig && !compareContext && (
+                          <SideOpenSplitButton
+                            dict={dict}
+                            side="right"
+                            menuKey={rightKey}
+                            openMenuKey={openMenuKey}
+                            setOpenMenuKey={setOpenMenuKey}
+                            available={rightCanOpen}
+                            readOnlyHint={openSideConfig.rightReadOnly ?? false}
+                            busy={openingKey === rightKey}
+                            externalEditor={openSideConfig.externalEditor}
+                            onTrigger={(mode) => void triggerOpenSide(rightKey, "right", mode, file)}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
 
                 {file.isBinary ? (
                   <div style={{ padding: "12px 14px", fontFamily: "var(--font-sans)", color: "var(--text-secondary)" }}>

@@ -15,6 +15,7 @@ import { api } from "../../lib/tauri";
 import { openDiffSideInExternalApp } from "../../lib/openDiffFile";
 import { DiffViewer, type DiffCompareContext, type DiffSideOpenConfig } from "../DiffViewer";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "../LoadingUI";
+import { RevisionPicker } from "../RevisionPicker";
 
 interface CompareRevisionModalProps {
   dict: I18nDict;
@@ -310,19 +311,25 @@ export function CompareRevisionModal({
         <div className="compare-bar">
           <div className="compare-bar-group">
             <span className="compare-bar-label">{dict.compare.leftRevLabel}</span>
-            <input
-              ref={leftInputRef}
-              className="input sm mono"
-              style={{ width: 132 }}
+            <RevisionPicker
+              dict={dict}
+              inputRef={leftInputRef}
+              size="sm"
+              style={{ width: 152 }}
+              target={repoTargetUrl?.trim() || (hasWc ? joinPath(wcPath, relPath) : relPath)}
+              presets={hasWc ? LEFT_PRESETS : (["PREV", "HEAD"] as const)}
+              format="r-prefixed"
               placeholder={dict.compare.revPlaceholder}
               value={leftInput}
-              onFocus={() => setPickSide("left")}
-              onChange={(e) => setLeftInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !comparing && leftInput.trim()) {
-                  void runCompare(leftInput, rightInput, ignoreWs, showFullFile);
+              disabled={comparing}
+              onFocusInput={() => setPickSide("left")}
+              onChange={setLeftInput}
+              onCommit={(val) => {
+                if (!comparing && val.trim()) {
+                  void runCompare(val, rightInput, ignoreWs, showFullFile);
                 }
               }}
+              onError={onError}
             />
             <div className="compare-bar-presets">
               {LEFT_PRESETS.map((preset) => (
@@ -352,18 +359,24 @@ export function CompareRevisionModal({
 
           <div className="compare-bar-group">
             <span className="compare-bar-label">{dict.compare.rightRevLabel}</span>
-            <input
-              className="input sm mono"
-              style={{ width: 132 }}
+            <RevisionPicker
+              dict={dict}
+              size="sm"
+              style={{ width: 152 }}
+              target={repoTargetUrl?.trim() || (hasWc ? joinPath(wcPath, relPath) : relPath)}
+              presets={rightPresets}
+              format="r-prefixed"
               placeholder={dict.compare.rightRevPlaceholder}
               value={rightInput}
-              onFocus={() => setPickSide("right")}
-              onChange={(e) => setRightInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !comparing && leftInput.trim()) {
-                  void runCompare(leftInput, rightInput, ignoreWs, showFullFile);
+              disabled={comparing}
+              onFocusInput={() => setPickSide("right")}
+              onChange={setRightInput}
+              onCommit={(val) => {
+                if (!comparing && leftInput.trim()) {
+                  void runCompare(leftInput, val, ignoreWs, showFullFile);
                 }
               }}
+              onError={onError}
             />
             <div className="compare-bar-presets">
               {rightPresets.map((preset) => (
