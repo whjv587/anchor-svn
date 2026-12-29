@@ -298,9 +298,69 @@ export interface MergeOptions {
   url2?: string | null;
   rev2?: string | null;
   dryRun?: boolean;
+  /** Undo the revisions in sourceRevRange instead of applying them */
+  reverse?: boolean;
+  recordOnly?: boolean;
+  force?: boolean;
+  allowMixedRevisions?: boolean;
   ignoreAncestry?: boolean;
+  depth?: string | null;
+  whitespace?: "change" | "all" | null;
+  ignoreEol?: boolean;
   accept?: string | null;
   auth?: AuthOptions | null;
+}
+
+export type MergeAction =
+  | "added"
+  | "deleted"
+  | "updated"
+  | "merged"
+  | "replaced"
+  | "existed"
+  | "props"
+  | "mergeinfo"
+  | "skipped"
+  | "conflicted";
+
+export interface MergeChange {
+  /** Relative to the working copy; "." is its root */
+  path: string;
+  action: MergeAction;
+  textConflict: boolean;
+  propConflict: boolean;
+  treeConflict: boolean;
+  propsChanged: boolean;
+}
+
+export interface MergeResult {
+  stdout: string;
+  stderr: string;
+  changes: MergeChange[];
+  /** Paths still in conflict after the merge */
+  conflicts: string[];
+  /** svn stopped at a conflicting range; later ranges were not merged */
+  interrupted: boolean;
+}
+
+export interface MergePreflight {
+  wcUrl: string;
+  minRevision: number;
+  maxRevision: number;
+  mixedRevisions: boolean;
+  behindHead: boolean;
+  modifiedCount: number;
+  conflictedCount: number;
+}
+
+export interface MergeInfoRev {
+  revision: number;
+  partial: boolean;
+}
+
+export interface MergeInfoResult {
+  eligible: MergeInfoRev[];
+  merged: MergeInfoRev[];
 }
 
 export interface CleanupOptions {

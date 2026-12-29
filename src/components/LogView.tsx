@@ -4,6 +4,7 @@ import {
   Download,
   GitBranch,
   GitCompare,
+  GitMerge,
   History,
   RefreshCw,
   RotateCcw,
@@ -39,6 +40,7 @@ interface LogViewProps {
   ) => void;
   onUpdateToRev?: (rev: number) => void;
   onReverseMerge?: (rev: number) => void;
+  onMergeRev?: (rev: number) => void;
   onBranchFromRev?: (rev: number) => void;
   onExportRev?: (rev: number) => void;
   onError: (err: unknown) => void;
@@ -79,6 +81,7 @@ export function LogView({
   onPathContextMenu,
   onUpdateToRev,
   onReverseMerge,
+  onMergeRev,
   onBranchFromRev,
   onExportRev,
   onError,
@@ -568,6 +571,11 @@ export function LogView({
                     {onUpdateToRev && (
                       <button className="btn sm" onClick={() => onUpdateToRev(focusedEntry.revision)} title={dict.log.updateToRev}>
                         <ArrowDownToLine size={12} />
+                      </button>
+                    )}
+                    {onMergeRev && (
+                      <button className="btn sm" onClick={() => onMergeRev(focusedEntry.revision)} title={dict.log.mergeToWc}>
+                        <GitMerge size={12} />
                       </button>
                     )}
                     {onReverseMerge && (

@@ -41,6 +41,7 @@ import {
   type AuthPromptRequest,
 } from "./lib/tauri";
 import { wcCache } from "./lib/wcCache";
+import { isRepoUrl, rootMergeinfoChanged, sameUrl } from "./lib/merge";
 import {
   confirmDialog,
   promptDialog,
@@ -57,11 +58,11 @@ import type {
   BookmarkGroup,
   CheckoutOptions,
   CleanupOptions,
-  CommandOutputResult,
   DiffResult,
   ImageDiffData,
   LogPath,
   MergeOptions,
+  MergeResult,
   RepoBookmark,
   StatusEntry,
   SvnVersionInfo,
@@ -113,12 +114,12 @@ type ModalState =
   | { type: "checkout"; initialUrl?: string }
   | { type: "commit" }
   | { type: "branchTag"; sourceUrl: string; revision?: string }
-  | { type: "merge"; initialRevRange?: string }
+  | { type: "merge"; sourceUrl?: string; initialRevRange?: string; reverse?: boolean }
   | { type: "switch" }
   | { type: "relocate" }
   | { type: "cleanup"; tab: "cleanup" | "upgrade" }
   | { type: "conflict"; paths: string[] }
-  | { type: "conflictResolver"; paths: string[] }
+  | { type: "conflictResolver"; paths: string[]; returnToMerge?: boolean }
   | { type: "create-patch" }
   | { type: "apply-patch" }
   | { type: "export"; source?: string; revision?: string }
@@ -202,6 +203,8 @@ export default function App() {
   const [sidebarWidth, setSidebarWidth] = useState(248);
 
   const [modal, setModal] = useState<ModalState>(null);
+  /** Suggested commit message for a merge that is not committed yet, by working copy */
+  const [mergeMessages, setMergeMessages] = useState<Record<string, string>>({});
   const [authModal, setAuthModal] = useState<PendingAuthModal | null>(null);
   const [dialogModal, setDialogModal] = useState<PendingDialogModal | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
@@ -242,6 +245,18 @@ export default function App() {
       return;
     }
     setActiveWcInfoEntry({ wcPath: owner, info });
+  }, []);
+
+  const dropStaleMergeMessage = useCallback((wcPath: string, statuses: StatusEntry[]) => {
+    const pending = statuses.some(
+      (s) => s.itemStatus !== "unversioned" && isModifiedLike(s.itemStatus, s.propsStatus, s.treeConflicted)
+    );
+    if (pending) return;
+    setMergeMessages((prev) => {
+      if (!(wcPath in prev)) return prev;
+      const { [wcPath]: _dropped, ...rest } = prev;
+      return rest;
+    });
   }, []);
 
   const getWcDisplayName = useCallback((wcPath: string): string => {
@@ -456,7 +471,8 @@ export default function App() {
     async (wcPath: string, entry: StatusEntry | null, ws = ignoreWs, full = showFullFile) => {
       diffReqIdRef.current += 1;
       const reqId = diffReqIdRef.current;
-      if (!entry || entry.isDir || entry.itemStatus === "unversioned" || entry.itemStatus === "ignored") {
+      const isDirWithoutDiff = Boolean(entry?.isDir) && entry?.relPath !== ".";
+      if (!entry || isDirWithoutDiff || entry.itemStatus === "unversioned" || entry.itemStatus === "ignored") {
         setDiff(null);
         setImageDiff(null);
         setDiffLoading(false);
@@ -464,7 +480,7 @@ export default function App() {
       }
       setDiffLoading(true);
       try {
-        const img = await api.imageDiff(wcPath, entry.relPath);
+        const img = entry.isDir ? null : await api.imageDiff(wcPath, entry.relPath);
         if (reqId !== diffReqIdRef.current) return;
         if (img) {
           setImageDiff(img);
@@ -572,6 +588,7 @@ export default function App() {
           ]);
           const totalMs = Math.round(performance.now() - tStart);
           wcCache.setWcData(wcPath, info, statuses, incAll);
+          dropStaleMergeMessage(wcPath, statuses);
 
           const modCount = statuses.filter((s) =>
             isModifiedLike(s.itemStatus, s.propsStatus, s.treeConflicted)
@@ -663,6 +680,7 @@ export default function App() {
 
             // Always persist fresh snapshot to cache for this wcPath
             wcCache.setWcData(wcPath, info, statuses, incAll);
+            dropStaleMergeMessage(wcPath, statuses);
 
             const modCount = statuses.filter((s) =>
               isModifiedLike(s.itemStatus, s.propsStatus, s.treeConflicted)
@@ -764,6 +782,7 @@ export default function App() {
       cancelInFlightRefresh,
       dict.loading.checkingUpdates,
       dict.loading.refreshing,
+      dropStaleMergeMessage,
       getWcDisplayName,
       handleError,
       includeAllFiles,
@@ -1128,6 +1147,9 @@ export default function App() {
           }
 
           await api.commit(targetWcPath, paths, message, keepLocks, null, null, taskId);
+          if (paths.includes(".")) {
+            setMergeMessages(({ [targetWcPath]: _used, ...rest }) => rest);
+          }
           notifyForWc(targetWcPath, dict.toast.committed, "success");
           const cfg = await api.getConfig();
           setConfig(cfg);
@@ -1143,6 +1165,22 @@ export default function App() {
       handleError(err, targetWcPath);
       throw err;
     }
+  };
+
+  const handleQuickCommit = async (message: string, paths: string[]) => {
+    const rootEntry = statusEntries.find((e) => e.relPath === "." && e.propsStatus === "modified");
+    let targets = paths;
+    if (activeWcPath && rootEntry && !paths.includes(".") && (await rootMergeinfoChanged(activeWcPath))) {
+      const t = dict.modals.commit;
+      const include = await confirmDialog({
+        title: t.quickMergeinfoTitle,
+        message: t.quickMergeinfo,
+        confirmLabel: t.quickMergeinfoConfirm,
+      });
+      if (!include) throw new Error("cancelled");
+      targets = [".", ...paths];
+    }
+    await handleCommit(targets, message, false);
   };
 
   const handleBranchTag = async (
@@ -1173,8 +1211,8 @@ export default function App() {
     }
   };
 
-  const handleMerge = async (opts: MergeOptions): Promise<CommandOutputResult> => {
-    const targetWcPath = opts.wcPath || activeWcPath;
+  const handleMerge = async (opts: MergeOptions): Promise<MergeResult> => {
+    const targetWcPath = opts.wcPath;
     const taskId = crypto.randomUUID();
     try {
       return await runTrackedOp(
@@ -1186,12 +1224,24 @@ export default function App() {
           taskId,
         },
         async () => {
-          const res = await api.merge(opts, taskId);
-          if (!opts.dryRun) {
-            notifyForWc(targetWcPath, dict.toast.merged, "success");
-            if (targetWcPath) await refreshWc(targetWcPath, false, includeAllFiles, { reason: "write" });
+          if (opts.dryRun) return api.merge(opts, taskId);
+          try {
+            const res = await api.merge(opts, taskId);
+            const t = dict.modals.merge;
+            if (res.interrupted) {
+              notifyForWc(targetWcPath, t.toastInterrupted, "warn");
+            } else if (res.conflicts.length > 0) {
+              notifyForWc(targetWcPath, fmt(t.toastConflicts, { count: res.conflicts.length }), "warn");
+            } else if (res.changes.length === 0) {
+              notifyForWc(targetWcPath, t.toastNothing, "info");
+            } else {
+              notifyForWc(targetWcPath, dict.toast.merged, "success");
+            }
+            return res;
+          } finally {
+            // A cancelled or failed merge can leave changes behind.
+            await refreshWc(targetWcPath, false, includeAllFiles, { reason: "write" });
           }
-          return res;
         }
       );
     } catch (err) {
@@ -1539,9 +1589,10 @@ export default function App() {
     const isDeleted = entry.itemStatus === "deleted";
     const isAdded = entry.itemStatus === "added";
     const isLocked = Boolean(entry.lockOwner);
+    const isRoot = entry.relPath === ".";
     const fileExistsLocally = !isDeleted && !isMissing;
 
-    const canDiff = !entry.isDir && !isUnversioned && !isIgnored;
+    const canDiff = (!entry.isDir || isRoot) && !isUnversioned && !isIgnored;
     const commitableTargets = targetEntries
       .filter((se) => isCommitableStatus(se.itemStatus, se.propsStatus))
       .map((se) => se.relPath);
@@ -1567,6 +1618,7 @@ export default function App() {
     const deletableTrackedTargets = targetEntries
       .filter(
         (se) =>
+          se.relPath !== "." &&
           se.itemStatus !== "unversioned" &&
           se.itemStatus !== "ignored" &&
           se.itemStatus !== "deleted"
@@ -1575,6 +1627,7 @@ export default function App() {
     const keepLocalDeletableTargets = targetEntries
       .filter(
         (se) =>
+          se.relPath !== "." &&
           se.itemStatus !== "unversioned" &&
           se.itemStatus !== "ignored" &&
           se.itemStatus !== "deleted" &&
@@ -1605,7 +1658,7 @@ export default function App() {
       .map((se) => se.relPath);
 
     const canRename =
-      targets.length === 1 && !isUnversioned && !isIgnored && !isMissing && !isDeleted;
+      targets.length === 1 && !isRoot && !isUnversioned && !isIgnored && !isMissing && !isDeleted;
     const canLockOrUnlock =
       !entry.isDir &&
       !isUnversioned &&
@@ -2018,7 +2071,7 @@ export default function App() {
               label: dict.status.ctxLog,
               icon: <History size={13} />,
               onClick: () => {
-                setLogTarget(joinPath(wcPath, entry.relPath));
+                setLogTarget(isRoot ? wcPath : joinPath(wcPath, entry.relPath));
                 setLogHighlightRev(null);
                 setActiveTab("log");
               },
@@ -2965,9 +3018,7 @@ export default function App() {
                   diffOpenSideConfig={statusDiffOpenSideConfig}
                   pristineOnDemand={activeWcInfo?.storePristine === false}
                   onRowContextMenu={openStatusContextMenu}
-                  onQuickCommit={async (msg, paths) => {
-                    await handleCommit(paths, msg, false);
-                  }}
+                  onQuickCommit={handleQuickCommit}
                   onDoubleClickFile={(entry) => {
                     void api.openInExternalEditor(entry.path);
                   }}
@@ -3019,7 +3070,20 @@ export default function App() {
                   }}
                   onPathContextMenu={openLogPathContextMenu}
                   onUpdateToRev={(rev) => void handleUpdate(String(rev))}
-                  onReverseMerge={(rev) => setModal({ type: "merge", initialRevRange: `-${rev}` })}
+                  onReverseMerge={(rev) =>
+                    setModal({
+                      type: "merge",
+                      sourceUrl: isRepoUrl(logTarget) ? logTarget : undefined,
+                      initialRevRange: String(rev),
+                      reverse: true,
+                    })
+                  }
+                  onMergeRev={
+                    isRepoUrl(logTarget) && activeWcInfo && !sameUrl(logTarget, activeWcInfo.url)
+                      ? (rev) =>
+                          setModal({ type: "merge", sourceUrl: logTarget, initialRevRange: String(rev) })
+                      : undefined
+                  }
                   onBranchFromRev={(rev) =>
                     activeWcInfo &&
                     setModal({ type: "branchTag", sourceUrl: activeWcInfo.url, revision: String(rev) })
@@ -3053,6 +3117,7 @@ export default function App() {
                 <RepoBrowser
                   dict={dict}
                   initialUrl={repoBrowserInitialUrl}
+                  onMergeUrl={(url) => setModal({ type: "merge", sourceUrl: url })}
                   activeWcUrl={activeWcPath ? activeWcInfo?.url ?? null : null}
                   onCompareWithWc={(relPath, fullUrl, rev) => {
                     openCompareRevision(relPath, {
@@ -3241,6 +3306,8 @@ export default function App() {
           entries={statusEntries}
           preselected={selectedPaths}
           recentMessages={config?.recentCommitMessages ?? []}
+          initialMessage={(activeWcPath && mergeMessages[activeWcPath]) || ""}
+          onCheckRootMergeinfo={activeWcPath ? () => rootMergeinfoChanged(activeWcPath) : undefined}
           liveDetail={latestActivityLine}
           onCancelTask={
             primaryOp?.taskId ? () => void api.cancelTask(primaryOp.taskId!) : undefined
@@ -3266,12 +3333,30 @@ export default function App() {
           dict={dict}
           wcPath={activeWcPath}
           currentUrl={activeWcInfo.url}
+          repoRoot={activeWcInfo.repoRoot}
+          initialSourceUrl={modal.sourceUrl}
           initialRevRange={modal.initialRevRange}
+          initialReverse={modal.reverse}
           liveDetail={latestActivityLine}
           onCancelTask={
             primaryOp?.taskId ? () => void api.cancelTask(primaryOp.taskId!) : undefined
           }
           onRun={handleMerge}
+          onUpdate={() => handleUpdate()}
+          onMerged={(message) =>
+            setMergeMessages((prev) => {
+              const before = prev[activeWcPath];
+              if (before === message) return prev;
+              return { ...prev, [activeWcPath]: before ? `${before}\n\n${message}` : message };
+            })
+          }
+          onResolveConflicts={(paths, returnToMerge) =>
+            setModal({ type: "conflictResolver", paths, returnToMerge })
+          }
+          onCommit={() => {
+            setSelectedPaths(new Set());
+            setModal({ type: "commit" });
+          }}
           onClose={() => setModal(null)}
         />
       )}
@@ -3372,7 +3457,7 @@ export default function App() {
           }}
           onNotify={(text, kind) => notifyForWc(activeWcPath, text, kind)}
           onError={(err) => handleError(err, activeWcPath)}
-          onClose={() => setModal(null)}
+          onClose={() => setModal(modal.returnToMerge ? { type: "merge" } : null)}
         />
       )}
 

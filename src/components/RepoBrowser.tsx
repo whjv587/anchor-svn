@@ -8,6 +8,7 @@ import {
   FolderPlus,
   GitBranch,
   GitCompare,
+  GitMerge,
   History,
   Lock,
   RefreshCw,
@@ -38,6 +39,7 @@ interface RepoBrowserProps {
   onCheckoutUrl: (url: string) => void;
   onExportUrl: (url: string) => void;
   onBranchUrl: (url: string) => void;
+  onMergeUrl?: (url: string) => void;
   onViewLogUrl: (url: string) => void;
   onNotify: (msg: string, kind?: "success" | "info" | "warn" | "error") => void;
   onError: (err: unknown) => void;
@@ -52,6 +54,7 @@ export function RepoBrowser({
   onCheckoutUrl,
   onExportUrl,
   onBranchUrl,
+  onMergeUrl,
   onViewLogUrl,
   onNotify,
   onError,
@@ -302,6 +305,16 @@ export function RepoBrowser({
             <GitBranch size={13} />
             {dict.repo.branchTag}
           </button>
+          {onMergeUrl && (
+            <button
+              className="btn sm"
+              disabled={selected?.kind === "file"}
+              onClick={() => onMergeUrl(selected ? selected.fullUrl : currentUrl)}
+            >
+              <GitMerge size={13} />
+              {dict.repo.mergeToWc}
+            </button>
+          )}
           <button
             className="btn sm"
             onClick={() => onViewLogUrl(selected ? selected.fullUrl : currentUrl)}

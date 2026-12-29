@@ -14,7 +14,10 @@ import type {
   DiffSummaryResult,
   ImageDiffData,
   LogEntry,
+  MergeInfoResult,
   MergeOptions,
+  MergePreflight,
+  MergeResult,
   PropertyItem,
   RepoBookmark,
   RepoEntry,
@@ -593,10 +596,18 @@ export const api = {
 
   merge: (options: MergeOptions, taskId?: string) =>
     withAuthRetry(options.auth, (resolvedAuth) =>
-      invoke<CommandOutputResult>("svn_merge", {
+      invoke<MergeResult>("svn_merge", {
         options: { ...options, auth: resolvedAuth },
         taskId: taskId ?? null,
       })
+    ),
+  mergePreflight: (wcPath: string, auth?: AuthOptions | null) =>
+    withAuthRetry(auth, (resolvedAuth) =>
+      invoke<MergePreflight>("svn_merge_preflight", { wcPath, auth: resolvedAuth })
+    ),
+  mergeinfo: (sourceUrl: string, wcPath: string, auth?: AuthOptions | null) =>
+    withAuthRetry(auth, (resolvedAuth) =>
+      invoke<MergeInfoResult>("svn_mergeinfo", { sourceUrl, wcPath, auth: resolvedAuth })
     ),
 
   cleanup: (options: CleanupOptions) =>

@@ -120,6 +120,11 @@ export function statusCodeChar(status: string): string {
   }
 }
 
+/** svn reports an item with only property changes as "normal"; show it as modified. */
+export function shownStatus(itemStatus: string, propsStatus: string): string {
+  return itemStatus === "normal" && propsStatus === "modified" ? "modified" : itemStatus;
+}
+
 export function statusCssClass(status: string): string {
   switch (status) {
     case "modified": return "st-modified";

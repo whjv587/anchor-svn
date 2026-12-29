@@ -196,6 +196,9 @@ async fn reverting_root_leaves_other_files_alone() {
         .unwrap();
     assert!(patch.contains("Added: note") && patch.contains("drop me"));
     assert!(!patch.contains("keep me"));
+    let root_only = f.client.diff_working(&wc, &[".".into()], false, false, None).await.unwrap();
+    assert_eq!(root_only.files.len(), 1);
+    assert!(root_only.files[0].is_property_only);
 
     f.client
         .revert(&wc, &[".".into(), "b.txt".into()], true, None)
@@ -322,6 +325,13 @@ async fn merges_two_trees_and_branch_names_with_at_sign() {
     let f = Fixture::new("v1@beta").await;
     f.write_and_commit(&f.branch, "a.txt", "1\nDEV\n3\n").await;
     assert_eq!(f.eligible().await, [4]);
+    let log = f
+        .client
+        .log(&f.branch_url, 10, None, None, true, false, None, None)
+        .await
+        .unwrap();
+    assert_eq!(log[0].revision, 4);
+    assert_eq!(f.client.list(&f.branch_url, None, None).await.unwrap().len(), 3);
 
     let two_tree = MergeOptions {
         mode: "two-tree".into(),

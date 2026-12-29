@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import type { StatusEntry } from "../../types/svn";
 import { fmt } from "../../i18n";
-import { isCommitableStatus, isTrackedCommitableStatus, splitForMiddleEllipsis, statusCssClass } from "../../lib/format";
+import { isCommitableStatus, isTrackedCommitableStatus, shownStatus, splitForMiddleEllipsis, statusCssClass } from "../../lib/format";
 import { ModalProgressStrip, Spinner } from "../LoadingUI";
 
 interface CommitModalProps {
@@ -11,6 +11,9 @@ interface CommitModalProps {
   entries: StatusEntry[];
   preselected: Set<string>;
   recentMessages: string[];
+  initialMessage?: string;
+  /** Resolves to true when the root folder carries an uncommitted merge record */
+  onCheckRootMergeinfo?: () => Promise<boolean>;
   liveDetail?: string | null;
   onCancelTask?: () => void;
   onSubmit: (paths: string[], message: string, keepLocks: boolean) => Promise<void>;
@@ -22,6 +25,8 @@ export function CommitModal({
   entries,
   preselected,
   recentMessages,
+  initialMessage = "",
+  onCheckRootMergeinfo,
   liveDetail,
   onCancelTask,
   onSubmit,
@@ -43,9 +48,31 @@ export function CommitModal({
     }
     return initial;
   });
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(initialMessage);
   const [keepLocks, setKeepLocks] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const [rootHasMergeinfo, setRootHasMergeinfo] = useState(false);
+  const rootListed = commitable.some((e) => e.relPath === ".");
+  useEffect(() => {
+    if (!rootListed || !onCheckRootMergeinfo) return;
+    let active = true;
+    onCheckRootMergeinfo()
+      .then((changed) => active && setRootHasMergeinfo(changed))
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rootListed]);
+
+  const conflictCount = useMemo(
+    () =>
+      entries.filter(
+        (e) => e.itemStatus === "conflicted" || e.propsStatus === "conflicted" || e.treeConflicted
+      ).length,
+    [entries]
+  );
 
   const toggle = (path: string) => {
     if (submitting) return;
@@ -110,7 +137,7 @@ export function CommitModal({
             </div>
             <textarea
               className="textarea"
-              rows={4}
+              rows={initialMessage ? 7 : 4}
               value={message}
               disabled={submitting}
               onChange={(e) => setMessage(e.target.value)}
@@ -175,15 +202,22 @@ export function CommitModal({
                             />
                           </td>
                           <td className="col-meta">
-                            <span className={`st-badge ${statusCssClass(e.itemStatus)}`}>
-                              {(dict.status.labels as Record<string, string>)[e.itemStatus] || e.itemStatus}
+                            <span className={`st-badge ${statusCssClass(shownStatus(e.itemStatus, e.propsStatus))}`}>
+                              {(dict.status.labels as Record<string, string>)[shownStatus(e.itemStatus, e.propsStatus)] || shownStatus(e.itemStatus, e.propsStatus)}
                             </span>
                           </td>
                           <td className="mono" style={{ fontSize: 12 }} title={e.relPath}>
                             <span className="mid-ellipsis">
-                              <span className="mid-ellipsis-head">{pHead}</span>
+                              <span className="mid-ellipsis-head">
+                                {e.relPath === "." ? `. (${dict.modals.commit.rootLabel})` : pHead}
+                              </span>
                               {pTail && <span className="mid-ellipsis-tail">{pTail}</span>}
                             </span>
+                            {e.relPath === "." && rootHasMergeinfo && (
+                              <span className="fmt-tag" style={{ marginLeft: 6 }}>
+                                {dict.modals.commit.rootMergeinfo}
+                              </span>
+                            )}
                           </td>
                         </tr>
                       );
@@ -193,6 +227,20 @@ export function CommitModal({
               )}
             </div>
           </div>
+
+          {rootHasMergeinfo && selected.size > 0 && !selected.has(".") && (
+            <div className="alert-box mg-check-action">
+              <span>{dict.modals.commit.mergeinfoSkipped}</span>
+              <button type="button" className="btn sm" disabled={submitting} onClick={() => toggle(".")}>
+                {dict.modals.commit.includeRoot}
+              </button>
+            </div>
+          )}
+          {conflictCount > 0 && (
+            <div className="alert-box error">
+              {fmt(dict.modals.commit.hasConflicts, { count: conflictCount })}
+            </div>
+          )}
 
           <label className="checkbox-row">
             <input type="checkbox" checked={keepLocks} disabled={submitting} onChange={(e) => setKeepLocks(e.target.checked)} />

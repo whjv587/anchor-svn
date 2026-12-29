@@ -603,6 +603,10 @@ impl SvnClient {
             args.push("-x".to_string());
             args.push(ext);
         }
+        if paths == ["."] {
+            // The root itself, i.e. its properties, not everything below it.
+            args.extend(["--depth", "empty"].map(String::from));
+        }
         if paths.is_empty() {
             args.push(wc_path.to_string());
         } else {
@@ -1651,7 +1655,7 @@ impl SvnClient {
                 args.push(qt.to_string());
             }
         }
-        args.push(target.to_string());
+        args.push(with_peg(target));
         (args, used_default_head_range)
     }
 
@@ -1738,7 +1742,7 @@ impl SvnClient {
                 args.push(rt.to_string());
             }
         }
-        args.push(url.to_string());
+        args.push(with_peg(url));
 
         let (xml, _) = self.runner.run_text(args, auth, None, None, false).await?;
         parse_list_xml(&xml, url)

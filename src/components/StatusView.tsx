@@ -13,7 +13,7 @@ import {
 import type { I18nDict } from "../i18n/zh";
 import { fmt } from "../i18n";
 import type { DiffResult, ImageDiffData, StatusEntry } from "../types/svn";
-import { isCommitableStatus, parentDir, splitForMiddleEllipsis, statusCodeChar, statusCssClass } from "../lib/format";
+import { isCommitableStatus, parentDir, shownStatus, splitForMiddleEllipsis, statusCodeChar, statusCssClass } from "../lib/format";
 import { DiffViewer, type DiffSideOpenConfig } from "./DiffViewer";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
 
@@ -301,7 +301,21 @@ export function StatusView({
     return res;
   }, [filtered, dict.status.changelistNone]);
 
-  const treeNodes = useMemo(() => buildTree(filtered), [filtered]);
+  const treeNodes = useMemo(() => {
+    const nodes = buildTree(filtered);
+    const rootEntry = filtered.find((e) => e.relPath === ".");
+    if (rootEntry) {
+      nodes.unshift({
+        name: `. (${dict.modals.commit.rootLabel})`,
+        path: ".",
+        isDir: true,
+        entry: rootEntry,
+        children: [],
+        summary: emptySummary(),
+      });
+    }
+    return nodes;
+  }, [filtered, dict.modals.commit.rootLabel]);
 
   const toggleSelect = (relPath: string) => {
     onSelectPaths((prev) => {
@@ -636,7 +650,7 @@ export function StatusView({
                       {group.items.map((e) => {
                         const isFocused = focusedPath === e.relPath;
                         const dir = parentDir(e.relPath);
-                        const [nameHead, nameTail] = splitForMiddleEllipsis(e.name, "filename");
+                        const [nameHead, nameTail] = splitForMiddleEllipsis(e.relPath === "." ? "." : e.name, "filename");
                         const [dirHead, dirTail] = dir ? splitForMiddleEllipsis(dir, "path") : ["", ""];
                         const hasPropMod = e.propsStatus !== "none" && e.propsStatus !== "normal";
                         return (
@@ -668,7 +682,7 @@ export function StatusView({
                                       <span className="mid-ellipsis-tail">{nameTail}</span>
                                     </span>
                                   ) : (
-                                    e.name
+                                    e.relPath === "." ? `. (${dict.modals.commit.rootLabel})` : e.name
                                   )}
                                 </span>
                                 {dir && (
@@ -685,8 +699,8 @@ export function StatusView({
                             </td>
                             <td className="col-meta">
                               <div style={{ display: "inline-flex", gap: 3, alignItems: "center", maxWidth: "100%" }}>
-                                <span className={`st-badge ${statusCssClass(e.treeConflicted ? "conflicted" : e.itemStatus)}`}>
-                                  {statusLabel(e.treeConflicted ? "conflicted" : e.itemStatus)}
+                                <span className={`st-badge ${statusCssClass(e.treeConflicted ? "conflicted" : shownStatus(e.itemStatus, e.propsStatus))}`}>
+                                  {statusLabel(e.treeConflicted ? "conflicted" : shownStatus(e.itemStatus, e.propsStatus))}
                                 </span>
                                 {hasPropMod && (
                                   <span className="st-badge st-incoming" title={`props: ${e.propsStatus}`}>
