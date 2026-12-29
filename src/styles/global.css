@@ -4835,6 +4835,14 @@ button:disabled {
 }
 
 /* Merge dialog */
+.mg-direction,
+.mg-checks,
+.mg-revs,
+.mg-advanced,
+.mg-result {
+  flex-shrink: 0;
+}
+
 .mg-direction {
   display: flex;
   align-items: center;

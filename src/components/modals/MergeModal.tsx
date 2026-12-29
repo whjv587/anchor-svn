@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import type { MergeAction, MergeOptions, MergePreflight, MergeResult } from "../../types/svn";
@@ -177,6 +177,7 @@ export function MergeModal({
 }: MergeModalProps) {
   const t = dict.modals.merge;
 
+  const [resuming] = useState(() => !initialSourceUrl && !initialRevRange && interruptedForms.has(wcPath));
   const [form, setForm] = useState<MergeForm>(() => {
     const requested = Boolean(initialSourceUrl || initialRevRange);
     const saved = requested ? undefined : interruptedForms.get(wcPath);
@@ -237,6 +238,11 @@ export function MergeModal({
   useEffect(() => {
     void checkWc();
   }, [checkWc]);
+
+  const previewRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (preview) previewRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [preview]);
 
   const problem = ((): string | null => {
     const p = t.problem;
@@ -451,7 +457,9 @@ export function MergeModal({
             </div>
           )}
           {preflight.modifiedCount > 0 && (
-            <div className="alert-box">{fmt(t.check.modified, { count: preflight.modifiedCount })}</div>
+            <div className={resuming ? "alert-box info" : "alert-box"}>
+              {fmt(resuming ? t.check.resuming : t.check.modified, { count: preflight.modifiedCount })}
+            </div>
           )}
           {!preflight.mixedRevisions &&
             !preflight.behindHead &&
@@ -664,7 +672,7 @@ export function MergeModal({
       )}
 
       {preview && (
-        <div className="form-field">
+        <div className="form-field" ref={previewRef}>
           <label className="form-label">{t.result.previewTitle}</label>
           {preview.changes.length === 0 ? (
             <div className="alert-box info">{t.result.previewNothing}</div>

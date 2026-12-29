@@ -178,6 +178,11 @@ export function ConflictResolverModal({
     [selectedFile]
   );
 
+  // The parent passes a new onError on every render. Depending on it would reload the
+  // file, and drop the choices made so far, each time the parent re-renders.
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
   const loadInspection = useCallback(
     async (relPath: string) => {
       if (!relPath) return;
@@ -201,14 +206,14 @@ export function ConflictResolverModal({
       } catch (err) {
         if (reqId !== inspectReqIdRef.current) return;
         setInspection(null);
-        onError(err);
+        onErrorRef.current(err);
       } finally {
         if (reqId === inspectReqIdRef.current) {
           setLoading(false);
         }
       }
     },
-    [wcPath, onError]
+    [wcPath]
   );
 
   useEffect(() => {

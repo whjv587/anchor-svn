@@ -130,7 +130,7 @@ export function RepoBrowser({
 
   const goUp = () => {
     if (!currentUrl || loading) return;
-    const match = currentUrl.match(/^([a-z+]+:\/\/[^/]+)(.*)$/i);
+    const match = currentUrl.match(/^([a-z+]+:\/\/[^/]*)(.*)$/i);
     if (!match) return;
     const origin = match[1];
     const path = match[2].replace(/\/+$/, "");
@@ -249,7 +249,7 @@ export function RepoBrowser({
   return (
     <div className="view-body">
       <div className="subbar">
-        <div className="subbar-group" style={{ flex: 1, minWidth: 0 }}>
+        <div className="subbar-group" style={{ flex: "1 1 100%", flexWrap: "nowrap" }}>
           <button className="btn sm" onClick={goUp} disabled={loading} title={dict.repo.up}>
             <ArrowUp size={13} />
           </button>

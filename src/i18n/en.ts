@@ -508,6 +508,7 @@ export const en: I18nDict = {
         updateNow: "Update now",
         updating: "Updating…",
         modified: "Uncommitted changes in this working copy: {count}. They will be mixed with the merge and hard to undo separately. Commit or shelve them first.",
+        resuming: "Continuing the interrupted merge. The {count} uncommitted change(s) here include what was merged so far; commit them together once everything is merged.",
         conflicted: "Unresolved conflicts in this working copy: {count}. Resolve them before merging.",
         ready: "The working copy is up to date and has no uncommitted changes. Ready to merge.",
       },
