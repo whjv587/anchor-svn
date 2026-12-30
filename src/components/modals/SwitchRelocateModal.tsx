@@ -2,6 +2,8 @@ import { useState } from "react";
 import { X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import { ModalProgressStrip, Spinner } from "../LoadingUI";
+import { fmt } from "../../i18n";
+import { BranchPicker } from "../BranchPicker";
 import { RevisionPicker } from "../RevisionPicker";
 
 interface SwitchRelocateModalProps {
@@ -9,6 +11,7 @@ interface SwitchRelocateModalProps {
   mode: "switch" | "relocate";
   currentUrl: string;
   repoRoot: string;
+  modifiedCount: number;
   liveDetail?: string | null;
   onCancelTask?: () => void;
   onSwitch: (url: string, revision: string | null, ignoreAncestry: boolean) => Promise<void>;
@@ -21,6 +24,7 @@ export function SwitchRelocateModal({
   mode,
   currentUrl,
   repoRoot,
+  modifiedCount,
   liveDetail,
   onCancelTask,
   onSwitch,
@@ -83,8 +87,25 @@ export function SwitchRelocateModal({
 
           <div className="form-field">
             <label className="form-label">{dict.modals.switchRelocate.toUrl}</label>
+            {mode === "switch" && (
+              <BranchPicker
+                dict={dict}
+                value={toUrl}
+                onChange={setToUrl}
+                currentUrl={currentUrl}
+                repoRoot={repoRoot}
+                disabled={busy}
+                ariaLabel={dict.modals.switchRelocate.toUrl}
+              />
+            )}
             <input className="input mono" value={toUrl} disabled={busy} onChange={(e) => setToUrl(e.target.value)} autoFocus />
           </div>
+
+          {mode === "switch" && modifiedCount > 0 && (
+            <div className="alert-box">
+              {fmt(dict.modals.switchRelocate.modified, { count: modifiedCount })}
+            </div>
+          )}
 
           {mode === "switch" && (
             <>

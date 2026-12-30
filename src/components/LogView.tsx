@@ -40,6 +40,7 @@ interface LogViewProps {
   ) => void;
   onUpdateToRev?: (rev: number) => void;
   onReverseMerge?: (rev: number) => void;
+  onRevertToRev?: (rev: number) => void;
   onMergeRev?: (rev: number) => void;
   onBranchFromRev?: (rev: number) => void;
   onExportRev?: (rev: number) => void;
@@ -81,6 +82,7 @@ export function LogView({
   onPathContextMenu,
   onUpdateToRev,
   onReverseMerge,
+  onRevertToRev,
   onMergeRev,
   onBranchFromRev,
   onExportRev,
@@ -581,6 +583,11 @@ export function LogView({
                     {onReverseMerge && (
                       <button className="btn sm" onClick={() => onReverseMerge(focusedEntry.revision)} title={dict.log.reverseMerge}>
                         <RotateCcw size={12} />
+                      </button>
+                    )}
+                    {onRevertToRev && (
+                      <button className="btn sm" onClick={() => onRevertToRev(focusedEntry.revision)} title={dict.log.revertToRev}>
+                        <History size={12} />
                       </button>
                     )}
                     {onBranchFromRev && (

@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
-import { X } from "lucide-react";
+import { Eye, X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
-import type { StatusEntry } from "../../types/svn";
+import type { DiffResult, StatusEntry } from "../../types/svn";
 import { fmt } from "../../i18n";
 import { isCommitableStatus, isTrackedCommitableStatus, shownStatus, splitForMiddleEllipsis, statusCssClass } from "../../lib/format";
+import { formatErrorMessage, api } from "../../lib/tauri";
+import { saveCommitDraft } from "../../lib/commitDraft";
+import { DiffViewer } from "../DiffViewer";
 import { ModalProgressStrip, Spinner } from "../LoadingUI";
 
 interface CommitModalProps {
   dict: I18nDict;
+  wcPath: string;
   entries: StatusEntry[];
   preselected: Set<string>;
   recentMessages: string[];
@@ -22,6 +26,7 @@ interface CommitModalProps {
 
 export function CommitModal({
   dict,
+  wcPath,
   entries,
   preselected,
   recentMessages,
@@ -49,6 +54,30 @@ export function CommitModal({
     return initial;
   });
   const [message, setMessage] = useState(initialMessage);
+  useEffect(() => {
+    if (message !== initialMessage) saveCommitDraft(wcPath, message);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [message]);
+
+  const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ diff: DiffResult | null; note?: string } | null>(null);
+  useEffect(() => {
+    if (!previewPath) return;
+    let active = true;
+    setPreview(null);
+    const entry = entries.find((e) => e.relPath === previewPath);
+    const request =
+      entry?.itemStatus === "unversioned"
+        ? api.previewUnversioned(wcPath, previewPath)
+        : api.diffWorking(wcPath, [previewPath], false);
+    request
+      .then((diff) => active && setPreview({ diff }))
+      .catch((err) => active && setPreview({ diff: null, note: formatErrorMessage(err) }));
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewPath, wcPath]);
   const [keepLocks, setKeepLocks] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -187,6 +216,7 @@ export function CommitModal({
                     <col style={{ width: 32 }} />
                     <col style={{ width: 72 }} />
                     <col />
+                    <col style={{ width: 34 }} />
                   </colgroup>
                   <tbody>
                     {commitable.map((e) => {
@@ -219,6 +249,22 @@ export function CommitModal({
                               </span>
                             )}
                           </td>
+                          <td onClick={(ev) => ev.stopPropagation()}>
+                            {!e.isDir && e.itemStatus !== "missing" && (
+                              <button
+                                type="button"
+                                className="mini-icon-btn"
+                                title={dict.modals.commit.previewDiff}
+                                aria-label={`${dict.modals.commit.previewDiff}: ${e.relPath}`}
+                                aria-pressed={previewPath === e.relPath}
+                                onClick={() =>
+                                  setPreviewPath((cur) => (cur === e.relPath ? null : e.relPath))
+                                }
+                              >
+                                <Eye size={13} />
+                              </button>
+                            )}
+                          </td>
                         </tr>
                       );
                     })}
@@ -227,6 +273,18 @@ export function CommitModal({
               )}
             </div>
           </div>
+
+          {previewPath && (
+            <div className="commit-preview">
+              <DiffViewer
+                dict={dict}
+                diff={preview?.diff ?? null}
+                loading={!preview}
+                ignoreWhitespace={false}
+                emptyLabel={preview?.note ?? dict.modals.commit.previewEmpty}
+              />
+            </div>
+          )}
 
           {rootHasMergeinfo && selected.size > 0 && !selected.has(".") && (
             <div className="alert-box mg-check-action">

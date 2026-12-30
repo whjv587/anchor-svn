@@ -1999,6 +1999,14 @@ button:disabled {
   animation: toastIn 0.16s ease-out;
 }
 
+.commit-preview {
+  display: flex;
+  height: 260px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
 .toast-message {
   flex: 1;
   min-width: 0;

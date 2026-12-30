@@ -42,6 +42,7 @@ import {
   type AuthPromptRequest,
 } from "./lib/tauri";
 import { describeShelfApply, describeUpdate, RemoteState } from "./lib/results";
+import { loadCommitDraft, saveCommitDraft } from "./lib/commitDraft";
 import { wcCache } from "./lib/wcCache";
 import { isRepoUrl, rootMergeinfoChanged, sameUrl } from "./lib/merge";
 import {
@@ -511,7 +512,7 @@ export default function App() {
       diffReqIdRef.current += 1;
       const reqId = diffReqIdRef.current;
       const isDirWithoutDiff = Boolean(entry?.isDir) && entry?.relPath !== ".";
-      if (!entry || isDirWithoutDiff || entry.itemStatus === "unversioned" || entry.itemStatus === "ignored") {
+      if (!entry || isDirWithoutDiff || entry.isDir && entry.itemStatus === "unversioned" || entry.itemStatus === "ignored") {
         setDiff(null);
         setImageDiff(null);
         setDiffLoading(false);
@@ -526,7 +527,10 @@ export default function App() {
           setDiff(null);
         } else {
           setImageDiff(null);
-          const d = await api.diffWorking(wcPath, [entry.relPath], ws, full);
+          const d =
+            entry.itemStatus === "unversioned"
+              ? await api.previewUnversioned(wcPath, entry.relPath)
+              : await api.diffWorking(wcPath, [entry.relPath], ws, full);
           if (reqId !== diffReqIdRef.current) return;
           setDiff(d);
         }
@@ -1208,6 +1212,34 @@ export default function App() {
     }
   };
 
+  /** Shared frame for small write actions started from the file list. */
+  const runWrite = async (wcPath: string, kind: string, label: string, fn: () => Promise<void>) => {
+    try {
+      await runTrackedOp({ kind, label, wcPath, blocking: true }, async () => {
+        await fn();
+        await refreshWc(wcPath, false, includeAllFiles, { reason: "write" });
+      });
+    } catch (err) {
+      handleError(err, wcPath);
+    }
+  };
+
+  const handleRevertToRev = async (path: string, rev: number) => {
+    if (!activeWcPath) return;
+    const wcPath = activeWcPath;
+    const ok = await confirmDialog({
+      title: dict.log.revertToRev,
+      message: fmt(dict.log.confirmRevertToRev, { name: baseName(path), rev }),
+      confirmLabel: dict.common.confirm,
+    });
+    if (!ok) return;
+    await runWrite(wcPath, "revert-to-rev", dict.loading.reverting, async () => {
+      const res = await api.revertToRevision(wcPath, path, rev);
+      if (res.conflicts > 0) notifyUpdate(wcPath, { ...res, revision: rev }, false);
+      else notifyForWc(wcPath, fmt(dict.toast.revertedToRev, { rev, count: res.changes.length }), "success");
+    });
+  };
+
   const handleShelve = async (wcPath: string, paths: string[]) => {
     const answer = await promptDialog({
       title: dict.status.ctxShelve,
@@ -1238,7 +1270,7 @@ export default function App() {
     }
   };
 
-  const handleUpdate = async (revision?: string) => {
+  const handleUpdate = async (revision?: string, paths: string[] = []) => {
     const targetWcPath = activeWcPath;
     if (!targetWcPath) return;
     const taskId = crypto.randomUUID();
@@ -1252,8 +1284,8 @@ export default function App() {
           taskId,
         },
         async () => {
-          const res = await api.update(targetWcPath, [], revision ?? null, null, false, null, taskId);
-          remoteStateRef.current.clear(targetWcPath);
+          const res = await api.update(targetWcPath, paths, revision ?? null, null, false, null, taskId);
+          if (paths.length === 0) remoteStateRef.current.clear(targetWcPath);
           notifyUpdate(targetWcPath, res, false);
           await refreshWc(targetWcPath, false, includeAllFiles, { reason: "write" });
         }
@@ -1266,6 +1298,16 @@ export default function App() {
   const handleCommit = async (paths: string[], message: string, keepLocks: boolean) => {
     const targetWcPath = activeWcPath;
     if (!targetWcPath) return;
+    const tag = activeWcInfo?.url.match(/\/tags\/([^/]+)/)?.[1];
+    if (tag) {
+      const ok = await confirmDialog({
+        title: dict.modals.commit.tagTitle,
+        message: fmt(dict.modals.commit.tagWarning, { tag: decodeURIComponent(tag) }),
+        confirmLabel: dict.modals.commit.tagConfirm,
+        danger: true,
+      });
+      if (!ok) throw new Error("cancelled");
+    }
     const taskId = crypto.randomUUID();
     try {
       await runTrackedOp(
@@ -1288,11 +1330,35 @@ export default function App() {
             await api.delete(targetWcPath, missingPaths, false, false);
           }
 
-          await api.commit(targetWcPath, paths, message, keepLocks, null, null, taskId);
+          const send = () => api.commit(targetWcPath, paths, message, keepLocks, null, null, taskId);
+          const res = await send().catch(async (err) => {
+            if (parseStructuredError(err)?.kind !== "OutOfDate") throw err;
+            const ok = await confirmDialog({
+              title: dict.modals.commit.outOfDateTitle,
+              message: dict.modals.commit.outOfDate,
+              confirmLabel: dict.modals.commit.updateAndRetry,
+            });
+            if (!ok) throw { kind: "Cancelled" };
+            const updated = await api.update(targetWcPath, [], null, null, false, null, taskId);
+            remoteStateRef.current.clear(targetWcPath);
+            if (updated.conflicts > 0 || updated.skipped > 0) {
+              setModal(null);
+              notifyUpdate(targetWcPath, updated, false);
+              await refreshWc(targetWcPath, false, includeAllFiles, { reason: "write" });
+              throw { kind: "Cancelled" };
+            }
+            return send();
+          });
+          saveCommitDraft(targetWcPath, "");
+          const committedRev = res.stdout.match(/Committed revision (\d+)/)?.[1];
           if (paths.includes(".")) {
             setMergeMessages(({ [targetWcPath]: _used, ...rest }) => rest);
           }
-          notifyForWc(targetWcPath, dict.toast.committed, "success");
+          notifyForWc(
+            targetWcPath,
+            committedRev ? fmt(dict.toast.committedAs, { rev: committedRev }) : dict.toast.committed,
+            "success"
+          );
           const cfg = await api.getConfig();
           setConfig(cfg);
           if (activeWcPathRef.current === targetWcPath) {
@@ -1330,7 +1396,8 @@ export default function App() {
     dst: string,
     message: string,
     revision: string | null,
-    parents: boolean
+    parents: boolean,
+    switchAfter: boolean
   ) => {
     const targetWcPath = activeWcPath;
     try {
@@ -1343,10 +1410,13 @@ export default function App() {
         },
         async () => {
           await api.copy(src, dst, message, revision, parents);
-          notifyForWc(targetWcPath, dict.toast.committed, "success");
-          if (targetWcPath) await refreshWc(targetWcPath, false, includeAllFiles, { reason: "write" });
+          notifyForWc(targetWcPath, fmt(dict.toast.created, { url: dst }), "success");
+          if (targetWcPath && !switchAfter) {
+            await refreshWc(targetWcPath, false, includeAllFiles, { reason: "write" });
+          }
         }
       );
+      if (switchAfter) await handleSwitch(dst, null, false);
     } catch (err) {
       handleError(err, targetWcPath);
       throw err;
@@ -1788,6 +1858,25 @@ export default function App() {
           se.treeConflicted
       )
       .map((se) => se.relPath);
+    const unversionedExts = [
+      ...new Set(
+        targetEntries
+          .filter((se) => se.itemStatus === "unversioned" && !se.isDir)
+          .map((se) => baseName(se.relPath).match(/.(\.[^.]+)$/)?.[1])
+          .filter((ext): ext is string => Boolean(ext))
+          .map((ext) => `*${ext}`)
+      ),
+    ];
+    const renamePair =
+      targetEntries.length === 2
+        ? {
+            from: targetEntries.find((se) => se.itemStatus === "missing")?.relPath,
+            to: targetEntries.find((se) => se.itemStatus === "unversioned")?.relPath,
+          }
+        : null;
+    const updatableTargets = targetEntries
+      .filter((se) => !["unversioned", "ignored", "added", "external"].includes(se.itemStatus))
+      .map((se) => se.relPath);
     const shelvableTargets = targetEntries
       .filter(
         (se) =>
@@ -1959,6 +2048,44 @@ export default function App() {
             },
           ]
         : []),
+      ...(renamePair?.from && renamePair.to
+        ? [
+            {
+              id: "repair-move",
+              label: dict.status.ctxRepairMove,
+              icon: <GitBranch size={13} />,
+              onClick: () =>
+                void runWrite(wcPath, "repair-move", dict.loading.adding, async () => {
+                  await api.repairMove(wcPath, renamePair.from!, renamePair.to!);
+                  notifyForWc(wcPath, dict.toast.moveRepaired, "success");
+                }),
+            },
+          ]
+        : []),
+      ...(updatableTargets.length > 0
+        ? [
+            {
+              id: "update-selected",
+              label: dict.status.ctxUpdate,
+              icon: <Download size={13} />,
+              onClick: () => void handleUpdate(undefined, updatableTargets),
+            },
+            {
+              id: "update-selected-rev",
+              label: dict.status.ctxUpdateToRev,
+              icon: <Download size={13} />,
+              onClick: async () => {
+                const answer = await promptDialog({
+                  title: dict.status.ctxUpdateToRev,
+                  fields: [
+                    { key: "rev", label: dict.common.revision, placeholder: "HEAD", required: true },
+                  ],
+                });
+                if (answer?.rev?.trim()) await handleUpdate(answer.rev.trim(), updatableTargets);
+              },
+            },
+          ]
+        : []),
       ...(revertableTargets.length > 0
         ? [
             {
@@ -2012,6 +2139,38 @@ export default function App() {
                 }
               },
             },
+            {
+              id: "trash",
+              label: dict.status.ctxTrash,
+              icon: <Trash2 size={13} />,
+              danger: true,
+              onClick: async () => {
+                const ok = await confirmDialog({
+                  title: dict.status.ctxTrash,
+                  message: fmt(dict.status.confirmTrash, { count: unversionedTargets.length }),
+                  confirmLabel: dict.status.ctxTrash,
+                  danger: true,
+                });
+                if (!ok) return;
+                await runWrite(wcPath, "trash", dict.loading.deleting, () =>
+                  api.moveToTrash(wcPath, unversionedTargets)
+                );
+              },
+            },
+            ...(unversionedExts.length > 0
+              ? [
+                  {
+                    id: "ignore-ext",
+                    label: fmt(dict.status.ctxIgnoreExt, { ext: unversionedExts.join(", ") }),
+                    icon: <SlidersHorizontal size={13} />,
+                    onClick: () =>
+                      void runWrite(wcPath, "ignore", dict.loading.ignoring, async () => {
+                        for (const ext of unversionedExts) await api.addToIgnore(wcPath, ext, true);
+                        notifyForWc(wcPath, dict.status.ctxIgnoreDone, "success");
+                      }),
+                  },
+                ]
+              : []),
             {
               id: "ignore",
               label: dict.status.ctxIgnore,
@@ -3251,6 +3410,9 @@ export default function App() {
                   }}
                   onPathContextMenu={openLogPathContextMenu}
                   onUpdateToRev={(rev) => void handleUpdate(String(rev))}
+                  onRevertToRev={
+                    isRepoUrl(logTarget) ? undefined : (rev) => void handleRevertToRev(logTarget || activeWcPath, rev)
+                  }
                   onReverseMerge={(rev) =>
                     setModal({
                       type: "merge",
@@ -3484,10 +3646,11 @@ export default function App() {
       {modal?.type === "commit" && (
         <CommitModal
           dict={dict}
+          wcPath={activeWcPath ?? ""}
           entries={statusEntries}
           preselected={selectedPaths}
           recentMessages={config?.recentCommitMessages ?? []}
-          initialMessage={(activeWcPath && mergeMessages[activeWcPath]) || ""}
+          initialMessage={(activeWcPath && (mergeMessages[activeWcPath] || loadCommitDraft(activeWcPath))) || ""}
           onCheckRootMergeinfo={activeWcPath ? () => rootMergeinfoChanged(activeWcPath) : undefined}
           liveDetail={latestActivityLine}
           onCancelTask={
@@ -3503,6 +3666,7 @@ export default function App() {
           dict={dict}
           sourceUrl={modal.sourceUrl}
           revision={modal.revision}
+          canSwitch={Boolean(activeWcInfo && modal.sourceUrl === activeWcInfo.url)}
           liveDetail={latestActivityLine}
           onSubmit={handleBranchTag}
           onClose={() => setModal(null)}
@@ -3548,6 +3712,7 @@ export default function App() {
           mode={modal.type}
           currentUrl={activeWcInfo.url}
           repoRoot={activeWcInfo.repoRoot}
+          modifiedCount={statusEntries.filter((s) => isTrackedCommitableStatus(s.itemStatus, s.propsStatus)).length}
           liveDetail={latestActivityLine}
           onCancelTask={
             primaryOp?.taskId ? () => void api.cancelTask(primaryOp.taskId!) : undefined

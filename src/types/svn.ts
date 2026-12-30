@@ -479,6 +479,7 @@ export type StructuredSvnError =
   | { kind: "WorkingCopyLocked"; details: { path?: string | null; message: string } }
   | { kind: "WorkingCopyTooOld"; details: { message: string } }
   | { kind: "Conflict"; details: { message: string } }
+  | { kind: "OutOfDate"; details: { message: string } }
   | { kind: "AlreadyExists"; details: { path: string } }
   | { kind: "Cancelled" }
   | { kind: "CommandFailed"; details: { code?: number | null; stderr: string; command: string } }

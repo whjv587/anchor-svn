@@ -539,8 +539,29 @@ export const api = {
     invoke<CommandOutputResult>("svn_propset", { target, name, value }),
   propdel: (target: string, name: string) =>
     invoke<CommandOutputResult>("svn_propdel", { target, name }),
-  addToIgnore: (parentDir: string, pattern: string) =>
-    invoke<CommandOutputResult>("svn_add_to_ignore", { parentDir, pattern }),
+  addToIgnore: (parentDir: string, pattern: string, recursive = false) =>
+    invoke<CommandOutputResult>("svn_add_to_ignore", { parentDir, pattern, recursive }),
+
+  repairMove: (wcPath: string, from: string, to: string) =>
+    invoke<void>("svn_repair_move", { wcPath, from, to }),
+
+  moveToTrash: (wcPath: string, paths: string[]) =>
+    invoke<void>("move_to_trash", { wcPath, paths }),
+
+  /** null for binary or very large files */
+  previewUnversioned: (wcPath: string, path: string) =>
+    invoke<DiffResult | null>("preview_unversioned", { wcPath, path }),
+
+  revertToRevision: (wcPath: string, path: string, revision: number, taskId?: string) =>
+    withAuthRetry(null, (auth) =>
+      invoke<UpdateResult>("svn_revert_to_revision", {
+        wcPath,
+        path,
+        revision,
+        auth,
+        taskId: taskId ?? null,
+      })
+    ),
 
   lock: (wcPath: string, paths: string[], message: string, force: boolean, auth?: AuthOptions | null) =>
     withAuthRetry(auth, (resolvedAuth) =>
@@ -771,6 +792,8 @@ export function formatErrorMessage(err: unknown): string {
       return s.details.message || "Working copy format is too old";
     case "Conflict":
       return s.details.message || "Conflict detected";
+    case "OutOfDate":
+      return s.details.message;
     case "AlreadyExists":
       return `Already exists: ${s.details.path}`;
     case "Cancelled":
