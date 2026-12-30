@@ -83,6 +83,13 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
 
+      - name: Run Rust unit & SVN 1.15 integration tests
+        if: matrix.arch == 'aarch64'
+        run: |
+          npm run build
+          cargo test --manifest-path src-tauri/Cargo.toml --lib
+          cargo test --manifest-path src-tauri/Cargo.toml --test svn115_integration
+
       - name: Build AnchorSVN.app with bundled SVN 1.15 and DMG
         run: ./scripts/build-macos.sh
 

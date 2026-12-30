@@ -53,6 +53,7 @@ export interface DiskStatsCacheEntry {
   stats: WcDiskStats;
   revision?: number | null;
   wcFormat?: number | null;
+  storePristine?: boolean | null;
   updatedAt: number;
   dirty: boolean;
 }
@@ -300,7 +301,8 @@ export const wcCache = {
   getDiskStatsCache(
     wcPath: string,
     revision?: number | null,
-    wcFormat?: number | null
+    wcFormat?: number | null,
+    storePristine?: boolean | null
   ): DiskStatsCacheEntry | null {
     const entry = diskStatsStore.get(wcPath);
     if (!entry) return null;
@@ -318,6 +320,13 @@ export const wcCache = {
     ) {
       return { ...entry, dirty: true };
     }
+    if (
+      storePristine !== undefined &&
+      entry.storePristine !== undefined &&
+      entry.storePristine !== storePristine
+    ) {
+      return { ...entry, dirty: true };
+    }
     return entry;
   },
 
@@ -325,12 +334,14 @@ export const wcCache = {
     wcPath: string,
     stats: WcDiskStats,
     revision?: number | null,
-    wcFormat?: number | null
+    wcFormat?: number | null,
+    storePristine?: boolean | null
   ): void {
     diskStatsStore.set(wcPath, {
       stats,
       revision: revision ?? null,
       wcFormat: wcFormat ?? null,
+      storePristine: storePristine ?? null,
       updatedAt: Date.now(),
       dirty: false,
     });

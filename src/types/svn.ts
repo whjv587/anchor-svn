@@ -436,6 +436,24 @@ export interface CommandOutputResult {
   lines: string[];
 }
 
+export interface UpgradeResult {
+  stdout: string;
+  stderr: string;
+  lines: string[];
+  upgradePath: "one-command" | "manual" | "format-only" | "noop" | string;
+  wcFormat?: number | null;
+  storePristine?: boolean | null;
+  upgradedFormat: boolean;
+  enabledNoPristine: boolean;
+  updatedWcCount: number;
+  externalsUpdatedCount: number;
+  pristineBytesBefore: number;
+  pristineBytesAfter: number;
+  freedBytes: number;
+  dehydratedCount: number;
+  retainedHydratedCount: number;
+}
+
 export type StructuredSvnError =
   | { kind: "BinaryNotFound"; details: { searched: string[] } }
   | { kind: "AuthRequired"; details: { realm?: string | null; message: string } }

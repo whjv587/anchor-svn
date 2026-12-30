@@ -13,7 +13,7 @@ use crate::svn::models::{
     CommandOutputResult, CompareRevisionResult, ConflictFileInspection, DiffResult,
     DiffSummaryResult, ImageDiffData, LogEntry, MergeInfoResult, MergeOptions, MergePreflight,
     MergeResult, PropertyItem, RepoBookmark, RepoEntry, ShelfItem, StatusEntry, SvnVersionInfo,
-    WcDiskStats, WcInfo, WorkingCopyBookmark,
+    UpgradeResult, WcDiskStats, WcInfo, WorkingCopyBookmark,
 };
 
 #[tauri::command]
@@ -839,9 +839,31 @@ pub async fn svn_upgrade(
     state: State<'_, AppState>,
     wc_path: String,
     compatible_version: Option<String>,
-) -> Result<CommandOutputResult, SvnError> {
+    enable_no_pristine: Option<bool>,
+    auth: Option<AuthOptions>,
+    task_id: Option<String>,
+) -> Result<UpgradeResult, SvnError> {
     let client = state.client(&app)?;
-    client.upgrade(&wc_path, compatible_version.as_deref()).await
+    let want_no_pristine = enable_no_pristine.unwrap_or_else(|| {
+        compatible_version
+            .as_deref()
+            .map(|v| {
+                let mut parts = v.trim().split('.');
+                let major: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                (major, minor) >= (1, 15)
+            })
+            .unwrap_or(true)
+    });
+    client
+        .upgrade(
+            &wc_path,
+            compatible_version.as_deref(),
+            want_no_pristine,
+            auth.as_ref(),
+            task_id,
+        )
+        .await
 }
 
 #[tauri::command]

@@ -32,7 +32,7 @@ import {
 } from "lucide-react";
 
 import { fmt, getDict } from "./i18n";
-import { baseName, isCommitableStatus, isModifiedLike, joinPath, parentDir } from "./lib/format";
+import { baseName, formatBytes, isCommitableStatus, isModifiedLike, joinPath, parentDir } from "./lib/format";
 import {
   api,
   formatErrorMessage,
@@ -400,9 +400,19 @@ export default function App() {
         }
         return;
       }
+      if (s?.kind === "WorkingCopyTooOld") {
+        notifyForWc(targetWcPath, dict.toast.tooOldMsg, "warn");
+        if (
+          activeWcPathRef.current &&
+          (!targetWcPath || activeWcPathRef.current === targetWcPath)
+        ) {
+          setModal({ type: "cleanup", tab: "upgrade" });
+        }
+        return;
+      }
       notifyForWc(targetWcPath, formatErrorMessage(err), "error");
     },
-    [dict.toast.lockedMsg, notifyForWc]
+    [dict.toast.lockedMsg, dict.toast.tooOldMsg, notifyForWc]
   );
 
   // Sync theme attribute on documentElement
@@ -1320,20 +1330,53 @@ export default function App() {
     }
   };
 
-  const handleUpgrade = async (compatibleVersion: string | null) => {
+  const handleUpgrade = async (
+    compatibleVersion: string | null,
+    enableNoPristine: boolean
+  ) => {
     const targetWcPath = activeWcPath;
     if (!targetWcPath) return;
+    const taskId = crypto.randomUUID();
     try {
       await runTrackedOp(
         {
           kind: "upgrade",
           label: dict.loading.upgrading,
           wcPath: targetWcPath,
+          taskId,
           blocking: false,
         },
         async () => {
-          await api.upgrade(targetWcPath, compatibleVersion);
-          notifyForWc(targetWcPath, dict.toast.upgraded, "success");
+          const res = await api.upgrade(
+            targetWcPath,
+            compatibleVersion,
+            enableNoPristine,
+            null,
+            taskId
+          );
+          if (enableNoPristine) {
+            if (!res.upgradedFormat && !res.enabledNoPristine && res.freedBytes === 0) {
+              notifyForWc(targetWcPath, dict.toast.alreadyNoPristine, "info");
+            } else if (res.freedBytes > 0) {
+              notifyForWc(
+                targetWcPath,
+                fmt(dict.toast.upgradedWithReclaim, {
+                  freed: formatBytes(res.freedBytes),
+                  count: res.dehydratedCount,
+                }),
+                "success"
+              );
+            } else {
+              notifyForWc(targetWcPath, dict.toast.upgradedNoPristine, "success");
+            }
+          } else {
+            notifyForWc(targetWcPath, dict.toast.upgraded, "success");
+          }
+          wcCache.markWcDirty(targetWcPath, {
+            includeLog: true,
+            includeProps: true,
+            includeDiskStats: true,
+          });
           await refreshWc(targetWcPath, false, includeAllFiles, { reason: "write" });
         }
       );
@@ -3384,6 +3427,7 @@ export default function App() {
           initialTab={modal.tab}
           svnVersion={svnVersion}
           currentFormat={activeWcInfo?.wcFormat}
+          storePristine={activeWcInfo?.storePristine}
           liveDetail={latestActivityLine}
           onCleanup={handleCleanup}
           onUpgrade={handleUpgrade}

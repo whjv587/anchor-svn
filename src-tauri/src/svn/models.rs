@@ -528,3 +528,24 @@ pub struct CommandOutputResult {
     pub stderr: String,
     pub lines: Vec<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeResult {
+    pub stdout: String,
+    pub stderr: String,
+    pub lines: Vec<String>,
+    /// Execution path actually used: "one-command" | "manual" | "format-only" | "noop"
+    pub upgrade_path: String,
+    pub wc_format: Option<u32>,
+    pub store_pristine: Option<bool>,
+    pub upgraded_format: bool,
+    pub enabled_no_pristine: bool,
+    pub updated_wc_count: usize,
+    pub externals_updated_count: usize,
+    pub pristine_bytes_before: u64,
+    pub pristine_bytes_after: u64,
+    pub freed_bytes: u64,
+    pub dehydrated_count: u64,
+    pub retained_hydrated_count: u64,
+}

@@ -25,6 +25,7 @@ import type {
   StatusEntry,
   StructuredSvnError,
   SvnVersionInfo,
+  UpgradeResult,
   WcDiskStats,
   WcInfo,
   WorkingCopyBookmark,
@@ -613,11 +614,22 @@ export const api = {
   cleanup: (options: CleanupOptions) =>
     invoke<CommandOutputResult>("svn_cleanup", { options }),
 
-  upgrade: (wcPath: string, compatibleVersion?: string | null) =>
-    invoke<CommandOutputResult>("svn_upgrade", {
-      wcPath,
-      compatibleVersion: compatibleVersion ?? null,
-    }),
+  upgrade: (
+    wcPath: string,
+    compatibleVersion?: string | null,
+    enableNoPristine?: boolean | null,
+    auth?: AuthOptions | null,
+    taskId?: string
+  ) =>
+    withAuthRetry(auth, (resolvedAuth) =>
+      invoke<UpgradeResult>("svn_upgrade", {
+        wcPath,
+        compatibleVersion: compatibleVersion ?? null,
+        enableNoPristine: enableNoPristine ?? null,
+        auth: resolvedAuth,
+        taskId: taskId ?? null,
+      })
+    ),
 
   exportCopy: (
     src: string,

@@ -96,15 +96,32 @@ async fn end_to_end_svn_1_15_features() {
     assert_eq!(info31.wc_format, Some(31));
     assert_eq!(info31.store_pristine, Some(true));
 
-    client
-        .upgrade(&wc31.to_string_lossy(), Some("1.15"))
+    let upgrade_res = client
+        .upgrade(&wc31.to_string_lossy(), Some("1.15"), true, None, None)
         .await
-        .expect("upgrade wc31 to 1.15");
+        .expect("upgrade wc31 to 1.15 with no-pristine");
+    assert_eq!(upgrade_res.wc_format, Some(32));
+    assert_eq!(upgrade_res.store_pristine, Some(false));
+    assert!(upgrade_res.upgraded_format);
+    assert!(upgrade_res.enabled_no_pristine);
+
     let info31_upgraded = client
         .info(&wc31.to_string_lossy(), None, None)
         .await
         .expect("info wc31 upgraded");
     assert_eq!(info31_upgraded.wc_format, Some(32));
+    assert_eq!(info31_upgraded.store_pristine, Some(false));
+
+    // Idempotent second call should succeed cleanly without error.
+    let upgrade_again = client
+        .upgrade(&wc31.to_string_lossy(), Some("1.15"), true, None, None)
+        .await
+        .expect("idempotent second upgrade");
+    assert_eq!(upgrade_again.wc_format, Some(32));
+    assert_eq!(upgrade_again.store_pristine, Some(false));
+    assert!(!upgrade_again.upgraded_format);
+    assert!(!upgrade_again.enabled_no_pristine);
+    assert_eq!(upgrade_again.upgrade_path, "noop");
 
     // 3. Add & commit files including Chinese filename and multiline Chinese message
     let wc32_s = wc32.to_string_lossy().to_string();
@@ -380,4 +397,233 @@ async fn end_to_end_svn_1_15_features() {
         .expect("list");
     assert!(listed.iter().any(|e| e.name == "hello.rs"));
     assert!(listed.iter().any(|e| e.name == "中文测试.txt"));
+}
+
+#[tokio::test]
+async fn upgrade_to_1_15_no_pristine_including_format32_and_externals() {
+    let client = make_client();
+    assert!(
+        client.version_info.supports_1_15,
+        "Expected SVN >= 1.15, got {}",
+        client.version_info.version
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let repo_dir = tmp.path().join("repo");
+    let repo_url = client
+        .create_local_repo(&repo_dir.to_string_lossy())
+        .expect("svnadmin create");
+
+    client
+        .remote_mkdir(&format!("{}/main", repo_url), "init main", true, None)
+        .await
+        .expect("mkdir main");
+    client
+        .remote_mkdir(&format!("{}/shared", repo_url), "init shared", true, None)
+        .await
+        .expect("mkdir shared");
+
+    // Seed files in /shared and /main, and attach /shared as an svn:externals dir under /main.
+    let seed_shared = tmp.path().join("seed_shared");
+    client
+        .checkout(
+            &CheckoutOptions {
+                url: format!("{}/shared", repo_url),
+                target_dir: seed_shared.to_string_lossy().to_string(),
+                revision: None,
+                depth: None,
+                ignore_externals: false,
+                store_pristine: Some(true),
+                compatible_version: Some("1.14".to_string()),
+                auth: None,
+            },
+            None,
+        )
+        .await
+        .expect("checkout seed_shared");
+    std::fs::write(seed_shared.join("lib.txt"), "shared external payload\n".repeat(200)).unwrap();
+    client
+        .add(&seed_shared.to_string_lossy(), &["lib.txt".into()], false, false)
+        .await
+        .expect("add lib.txt");
+    client
+        .commit(
+            &seed_shared.to_string_lossy(),
+            &[],
+            "add external file",
+            false,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("commit external file");
+
+    let seed_main = tmp.path().join("seed_main");
+    client
+        .checkout(
+            &CheckoutOptions {
+                url: format!("{}/main", repo_url),
+                target_dir: seed_main.to_string_lossy().to_string(),
+                revision: None,
+                depth: None,
+                ignore_externals: false,
+                store_pristine: Some(true),
+                compatible_version: Some("1.14".to_string()),
+                auth: None,
+            },
+            None,
+        )
+        .await
+        .expect("checkout seed_main");
+    std::fs::write(seed_main.join("app.txt"), "main payload content\n".repeat(300)).unwrap();
+    client
+        .add(&seed_main.to_string_lossy(), &["app.txt".into()], false, false)
+        .await
+        .expect("add app.txt");
+    client
+        .propset(
+            &seed_main.to_string_lossy(),
+            "svn:externals",
+            &format!("{}/shared ext_shared", repo_url),
+        )
+        .await
+        .expect("set svn:externals");
+    client
+        .commit(
+            &seed_main.to_string_lossy(),
+            &[],
+            "add main file and directory external",
+            false,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("commit main with external");
+
+    // Case 1: Format 31 full-cache WC with directory external -> upgrade to 1.15 + No Pristine.
+    let wc31_ext = tmp.path().join("wc31_ext");
+    client
+        .checkout(
+            &CheckoutOptions {
+                url: format!("{}/main", repo_url),
+                target_dir: wc31_ext.to_string_lossy().to_string(),
+                revision: None,
+                depth: None,
+                ignore_externals: false,
+                store_pristine: Some(true),
+                compatible_version: Some("1.14".to_string()),
+                auth: None,
+            },
+            None,
+        )
+        .await
+        .expect("checkout wc31_ext");
+
+    let ext_dir = wc31_ext.join("ext_shared");
+    assert!(ext_dir.join(".svn").join("wc.db").is_file());
+
+    let pre_main = client.info(&wc31_ext.to_string_lossy(), None, None).await.unwrap();
+    assert_eq!(pre_main.wc_format, Some(31));
+    assert_eq!(pre_main.store_pristine, Some(true));
+
+    let pre_ext = client.info(&ext_dir.to_string_lossy(), None, None).await.unwrap();
+    assert_eq!(pre_ext.wc_format, Some(31));
+    assert_eq!(pre_ext.store_pristine, Some(true));
+
+    let res31 = client
+        .upgrade(&wc31_ext.to_string_lossy(), Some("1.15"), true, None, None)
+        .await
+        .expect("upgrade wc31_ext to 1.15 + no-pristine");
+    assert_eq!(res31.wc_format, Some(32));
+    assert_eq!(res31.store_pristine, Some(false));
+    assert!(res31.upgraded_format);
+    assert!(res31.enabled_no_pristine);
+    assert!(res31.externals_updated_count >= 1, "external wc.db should be updated");
+    assert!(res31.pristine_bytes_before > 0);
+    assert_eq!(res31.pristine_bytes_after, 0, "unmodified pristines should be cleared by svn update");
+    assert!(res31.dehydrated_count >= 2);
+
+    let post_main = client.info(&wc31_ext.to_string_lossy(), None, None).await.unwrap();
+    assert_eq!(post_main.wc_format, Some(32));
+    assert_eq!(post_main.store_pristine, Some(false));
+
+    let post_ext = client.info(&ext_dir.to_string_lossy(), None, None).await.unwrap();
+    assert_eq!(post_ext.wc_format, Some(32));
+    assert_eq!(post_ext.store_pristine, Some(false));
+
+    let ext_db = anchor_svn_lib::svn::wc_db::inspect_wc_db(&ext_dir).unwrap();
+    assert_eq!(ext_db.wc_format, 32);
+    assert_eq!(ext_db.store_pristine, Some(false));
+    assert_eq!(ext_db.hydrated_count, 0);
+    assert!(ext_db.dehydrated_count >= 1);
+
+    // Case 2: Already Format 32 with store_pristine=yes -> switch to store_pristine=no.
+    let wc32_cached = tmp.path().join("wc32_cached");
+    client
+        .checkout(
+            &CheckoutOptions {
+                url: format!("{}/main", repo_url),
+                target_dir: wc32_cached.to_string_lossy().to_string(),
+                revision: None,
+                depth: None,
+                ignore_externals: false,
+                store_pristine: Some(true),
+                compatible_version: Some("1.15".to_string()),
+                auth: None,
+            },
+            None,
+        )
+        .await
+        .expect("checkout wc32_cached");
+
+    let pre32 = client.info(&wc32_cached.to_string_lossy(), None, None).await.unwrap();
+    assert_eq!(pre32.wc_format, Some(32));
+    assert_eq!(pre32.store_pristine, Some(true));
+
+    let res32 = client
+        .upgrade(&wc32_cached.to_string_lossy(), Some("1.15"), true, None, None)
+        .await
+        .expect("switch Format 32 store-pristine=yes to no");
+    assert_eq!(res32.wc_format, Some(32));
+    assert_eq!(res32.store_pristine, Some(false));
+    assert!(res32.enabled_no_pristine);
+    assert!(res32.pristine_bytes_before > 0);
+    assert_eq!(res32.pristine_bytes_after, 0);
+
+    let post32_ext = client
+        .info(&wc32_cached.join("ext_shared").to_string_lossy(), None, None)
+        .await
+        .unwrap();
+    assert_eq!(post32_ext.wc_format, Some(32));
+    assert_eq!(post32_ext.store_pristine, Some(false));
+
+    // Case 3: Format-only upgrade to 1.14 must NOT flip store-pristine.
+    let wc31_stay = tmp.path().join("wc31_stay");
+    client
+        .checkout(
+            &CheckoutOptions {
+                url: format!("{}/shared", repo_url),
+                target_dir: wc31_stay.to_string_lossy().to_string(),
+                revision: None,
+                depth: None,
+                ignore_externals: false,
+                store_pristine: Some(true),
+                compatible_version: Some("1.14".to_string()),
+                auth: None,
+            },
+            None,
+        )
+        .await
+        .expect("checkout wc31_stay");
+
+    let res14 = client
+        .upgrade(&wc31_stay.to_string_lossy(), Some("1.14"), false, None, None)
+        .await
+        .expect("upgrade 1.14 format-only");
+    assert_eq!(res14.upgrade_path, "format-only");
+    assert_eq!(res14.wc_format, Some(31));
+    assert_eq!(res14.store_pristine, Some(true));
+    assert!(!res14.enabled_no_pristine);
 }

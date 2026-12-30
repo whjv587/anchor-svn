@@ -64,6 +64,18 @@ impl SvnRunner {
         }
     }
 
+    pub fn log_activity_line(&self, task_id: &str, command: &str, line: impl Into<String>) {
+        self.emit_activity(ActivityEvent {
+            task_id: task_id.to_string(),
+            command: command.to_string(),
+            stream: "stdout".to_string(),
+            line: line.into(),
+            exit_code: None,
+            duration_ms: None,
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
     pub fn redact_args(args: &[String]) -> String {
         let mut out = Vec::with_capacity(args.len());
         let mut redact_next = false;

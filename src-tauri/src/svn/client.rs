@@ -19,9 +19,11 @@ use crate::svn::models::{
     AuthOptions, BlameLine, CheckoutOptions, CleanupOptions, CommandOutputResult,
     CompareRevisionResult, ConflictFileInspection, DiffFile, DiffResult, DiffSummaryEntry,
     DiffSummaryResult, ImageDiffData, LogEntry, MergeInfoResult, MergeOptions, MergePreflight,
-    MergeResult, PropertyItem, RepoEntry, StatusEntry, SvnVersionInfo, WcDiskStats, WcInfo,
+    MergeResult, PropertyItem, RepoEntry, StatusEntry, SvnVersionInfo, UpgradeResult, WcDiskStats,
+    WcInfo,
 };
 use crate::svn::runner::SvnRunner;
+use crate::svn::wc_db::{discover_wc_roots, enable_no_pristine_in_wc_db, inspect_wc_db};
 use crate::svn::xml_parser::{
     parse_blame_xml, parse_diff_summarize_xml, parse_info_xml, parse_list_xml, parse_log_xml,
     parse_proplist_xml, parse_status_xml, parse_status_xml_with_root,
@@ -2269,27 +2271,533 @@ impl SvnClient {
         Ok(Self::to_output_result(stdout, stderr))
     }
 
+    fn is_format32_target_version(cv: Option<&str>) -> bool {
+        let Some(raw) = cv.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let mut parts = raw.split('.');
+        let major: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+        (major, minor) >= (1, 15)
+    }
+
+    pub(crate) fn help_output_supports_upgrade_store_pristine(help_stdout: &str) -> bool {
+        help_stdout.contains("--store-pristine")
+    }
+
+    async fn probe_upgrade_supports_store_pristine(&self) -> bool {
+        let args = vec!["help".to_string(), "upgrade".to_string()];
+        match self.runner.run_text(args, None, None, None, false).await {
+            Ok((stdout, _)) => Self::help_output_supports_upgrade_store_pristine(&stdout),
+            Err(_) => false,
+        }
+    }
+
+    async fn measure_pristine_bytes_for_roots(wc_roots: Vec<PathBuf>) -> u64 {
+        tokio::task::spawn_blocking(move || {
+            let mut total: u64 = 0;
+            for root in wc_roots {
+                let pristine_dir = root.join(".svn").join("pristine");
+                if !pristine_dir.exists() {
+                    continue;
+                }
+                for entry in WalkDir::new(&pristine_dir)
+                    .follow_links(false)
+                    .into_iter()
+                    .flatten()
+                {
+                    if entry.file_type().is_file() {
+                        total += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    }
+                }
+            }
+            total
+        })
+        .await
+        .unwrap_or(0)
+    }
+
+    async fn discover_roots_async(wc_root: &str) -> Vec<PathBuf> {
+        let root_path = PathBuf::from(wc_root);
+        tokio::task::spawn_blocking(move || discover_wc_roots(&root_path))
+            .await
+            .unwrap_or_else(|_| vec![PathBuf::from(wc_root)])
+    }
+
+    async fn inspect_all_roots(roots: Vec<PathBuf>) -> (bool, u64, u64) {
+        tokio::task::spawn_blocking(move || {
+            let mut all_f32_no_pristine = !roots.is_empty();
+            let mut total_dehydrated: u64 = 0;
+            let mut total_hydrated: u64 = 0;
+            for root in roots {
+                match inspect_wc_db(&root) {
+                    Ok(summary) => {
+                        if summary.wc_format < 32 || summary.store_pristine != Some(false) {
+                            all_f32_no_pristine = false;
+                        }
+                        total_dehydrated += summary.dehydrated_count;
+                        total_hydrated += summary.hydrated_count;
+                    }
+                    Err(_) => {
+                        all_f32_no_pristine = false;
+                    }
+                }
+            }
+            (all_f32_no_pristine, total_dehydrated, total_hydrated)
+        })
+        .await
+        .unwrap_or((false, 0, 0))
+    }
+
+    /// Upgrade a working copy to the requested compatible format, and when upgrading to 1.15
+    /// with `enable_no_pristine = true`, switch the working copy (and all nested directory
+    /// `svn:externals`) to Subversion 1.15 Pristines on Demand (`store-pristine=no`):
+    ///
+    /// - **Path 1 (`one-command`)**: Probes `svn help upgrade` for `--store-pristine`. If the
+    ///   active SVN client accepts `--store-pristine=no` on `svn upgrade` (e.g. custom builds),
+    ///   runs `svn upgrade --compatible-version=1.15 --store-pristine=no <wc_root>`.
+    /// - **Path 2 (`manual`, Apache Subversion 1.15 community client)**:
+    ///   1. Runs `svn upgrade --compatible-version=1.15 <wc_root>` (upgrades main WC & externals).
+    ///   2. Updates `SETTINGS.store_pristine = 0` in every `.svn/wc.db` (main WC + directory
+    ///      externals) using actual `WCROOT.id` values, without manually modifying
+    ///      `PRISTINE.hydrated` or deleting `.svn/pristine`.
+    ///   3. Runs `svn update <wc_root>` so Subversion 1.15 itself dehydrates unmodified pristine
+    ///      files across the main WC and all externals.
+    ///
+    /// When `enable_no_pristine == false` (e.g. targeting `1.8` / `1.14`), only runs plain
+    /// `svn upgrade [--compatible-version=<cv>] <wc_root>` without touching `store-pristine`.
     pub async fn upgrade(
         &self,
         wc_path: &str,
         compatible_version: Option<&str>,
-    ) -> Result<CommandOutputResult, SvnError> {
-        let mut args = vec!["upgrade".to_string()];
-        if self.version_info.supports_compatible_version {
-            if let Some(cv) = compatible_version {
-                let c = cv.trim();
-                if !c.is_empty() {
-                    args.push(format!("--compatible-version={}", c));
+        enable_no_pristine: bool,
+        auth: Option<&AuthOptions>,
+        task_id: Option<String>,
+    ) -> Result<UpgradeResult, SvnError> {
+        let trimmed_cv = compatible_version.map(str::trim).filter(|s| !s.is_empty());
+
+        let effective_cv: Option<String> = if enable_no_pristine {
+            if let Some(cv) = trimmed_cv {
+                if !Self::is_format32_target_version(Some(cv)) {
+                    return Err(SvnError::CommandFailed {
+                        code: None,
+                        stderr: format!(
+                            "Pristines on Demand (--store-pristine=no) requires Format 32 (SVN 1.15+), which is incompatible with --compatible-version={}.",
+                            cv
+                        ),
+                        command: "svn upgrade".to_string(),
+                    });
                 }
             }
-        }
-        args.push(wc_path.to_string());
+            if !self.version_info.supports_1_15 || !self.version_info.supports_compatible_version {
+                return Err(SvnError::CommandFailed {
+                    code: None,
+                    stderr: format!(
+                        "Current SVN client ({}) does not support Format 32 / Pristines on Demand. Please switch to Subversion 1.15 or newer.",
+                        self.version_info.version
+                    ),
+                    command: "svn upgrade".to_string(),
+                });
+            }
+            Some(trimmed_cv.unwrap_or("1.15").to_string())
+        } else {
+            if Self::is_format32_target_version(trimmed_cv)
+                && (!self.version_info.supports_1_15 || !self.version_info.supports_compatible_version)
+            {
+                return Err(SvnError::CommandFailed {
+                    code: None,
+                    stderr: format!(
+                        "Current SVN client ({}) does not support Format 32 (--compatible-version=1.15). Please switch to Subversion 1.15 or newer.",
+                        self.version_info.version
+                    ),
+                    command: "svn upgrade".to_string(),
+                });
+            }
+            trimmed_cv.map(ToString::to_string)
+        };
 
-        let (stdout, stderr) = self
-            .runner
-            .run_text(args, None, Some(wc_path), None, true)
-            .await?;
-        Ok(Self::to_output_result(stdout, stderr))
+        let activity_tid = task_id
+            .clone()
+            .unwrap_or_else(|| format!("upgrade-{}", uuid::Uuid::new_v4()));
+
+        // Probe pre-upgrade state. Pre-1.7 working copies return WorkingCopyTooOld here,
+        // so fall back to `wc_path` until `svn upgrade` migrates metadata.
+        let pre_info = self.info(wc_path, None, None).await.ok();
+        let mut wc_root = pre_info
+            .as_ref()
+            .map(|i| i.wc_root.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| wc_path.to_string());
+        let pre_format = pre_info.as_ref().and_then(|i| i.wc_format);
+        let pre_store_pristine = pre_info.as_ref().and_then(|i| i.store_pristine);
+
+        let initial_roots = Self::discover_roots_async(&wc_root).await;
+        let pristine_bytes_before =
+            Self::measure_pristine_bytes_for_roots(initial_roots.clone()).await;
+
+        let mut all_stdout = Vec::<String>::new();
+        let mut all_stderr = Vec::<String>::new();
+        let mut upgraded_format = false;
+        let mut enabled_no_pristine = false;
+        let mut updated_wc_count: usize = 0;
+        let mut externals_updated_count: usize = 0;
+
+        // Format-only upgrade path (e.g. 1.8 / 1.14 or user opted out of No Pristine).
+        if !enable_no_pristine {
+            let mut args = vec!["upgrade".to_string()];
+            if self.version_info.supports_compatible_version {
+                if let Some(cv) = effective_cv.as_deref() {
+                    args.push(format!("--compatible-version={}", cv));
+                }
+            }
+            args.push(wc_root.clone());
+
+            let (stdout, stderr) = self
+                .runner
+                .run_text(args, None, Some(&wc_root), task_id.clone(), true)
+                .await?;
+            if !stdout.trim().is_empty() {
+                all_stdout.push(stdout.trim().to_string());
+            }
+            if !stderr.trim().is_empty() {
+                all_stderr.push(stderr.trim().to_string());
+            }
+
+            let final_info = self.info(&wc_root, None, None).await.ok();
+            if let Some(ref fi) = final_info {
+                if !fi.wc_root.is_empty() {
+                    wc_root = fi.wc_root.clone();
+                }
+                if let Some(ff) = fi.wc_format {
+                    upgraded_format = pre_format.map(|pf| ff > pf).unwrap_or(true);
+                }
+            }
+            let final_roots = Self::discover_roots_async(&wc_root).await;
+            let pristine_bytes_after =
+                Self::measure_pristine_bytes_for_roots(final_roots.clone()).await;
+            let (_, dehydrated_count, retained_hydrated_count) =
+                Self::inspect_all_roots(final_roots).await;
+
+            let base = Self::to_output_result(all_stdout.join("\n"), all_stderr.join("\n"));
+            return Ok(UpgradeResult {
+                stdout: base.stdout,
+                stderr: base.stderr,
+                lines: base.lines,
+                upgrade_path: "format-only".to_string(),
+                wc_format: final_info.as_ref().and_then(|i| i.wc_format),
+                store_pristine: final_info.as_ref().and_then(|i| i.store_pristine),
+                upgraded_format,
+                enabled_no_pristine: false,
+                updated_wc_count: 0,
+                externals_updated_count: 0,
+                pristine_bytes_before,
+                pristine_bytes_after,
+                freed_bytes: pristine_bytes_before.saturating_sub(pristine_bytes_after),
+                dehydrated_count,
+                retained_hydrated_count,
+            });
+        }
+
+        // Check whether main WC and all discovered externals are ALREADY Format 32 + store-pristine=no.
+        let (all_already_ready, init_dehydrated, init_hydrated) =
+            Self::inspect_all_roots(initial_roots.clone()).await;
+        if pre_format.unwrap_or(0) >= 32
+            && pre_store_pristine == Some(false)
+            && all_already_ready
+        {
+            let msg = format!(
+                "Working copy '{}' (and all externals) is already at Format {} with Pristines on Demand (store-pristine=no).",
+                wc_root,
+                pre_format.unwrap_or(32)
+            );
+            self.runner
+                .log_activity_line(&activity_tid, "svn upgrade", &msg);
+            return Ok(UpgradeResult {
+                stdout: msg.clone(),
+                stderr: String::new(),
+                lines: vec![msg],
+                upgrade_path: "noop".to_string(),
+                wc_format: pre_format,
+                store_pristine: pre_store_pristine,
+                upgraded_format: false,
+                enabled_no_pristine: false,
+                updated_wc_count: 0,
+                externals_updated_count: 0,
+                pristine_bytes_before,
+                pristine_bytes_after: pristine_bytes_before,
+                freed_bytes: 0,
+                dehydrated_count: init_dehydrated,
+                retained_hydrated_count: init_hydrated,
+            });
+        }
+
+        let target_cv = effective_cv.as_deref().unwrap_or("1.15");
+        let mut used_one_command = false;
+
+        // Path 1: Probe whether this `svn` binary supports `svn upgrade --store-pristine=no`.
+        if self.probe_upgrade_supports_store_pristine().await {
+            self.runner.log_activity_line(
+                &activity_tid,
+                "svn upgrade",
+                format!(
+                    "Detected --store-pristine support on `svn upgrade`; running one-command upgrade (--compatible-version={} --store-pristine=no)...",
+                    target_cv
+                ),
+            );
+            let one_cmd_args = vec![
+                "upgrade".to_string(),
+                format!("--compatible-version={}", target_cv),
+                "--store-pristine=no".to_string(),
+                wc_root.clone(),
+            ];
+            match self
+                .runner
+                .run_text(one_cmd_args, auth, Some(&wc_root), task_id.clone(), true)
+                .await
+            {
+                Ok((stdout, stderr)) => {
+                    if !stdout.trim().is_empty() {
+                        all_stdout.push(stdout.trim().to_string());
+                    }
+                    if !stderr.trim().is_empty() {
+                        all_stderr.push(stderr.trim().to_string());
+                    }
+                    if let Ok(post_info) = self.info(&wc_root, None, None).await {
+                        if !post_info.wc_root.is_empty() {
+                            wc_root = post_info.wc_root.clone();
+                        }
+                        if let Some(pf) = post_info.wc_format {
+                            upgraded_format = pre_format.map(|f| pf > f).unwrap_or(true);
+                        }
+                        let roots_after = Self::discover_roots_async(&wc_root).await;
+                        let (all_ready, _, _) =
+                            Self::inspect_all_roots(roots_after.clone()).await;
+                        if post_info.wc_format.unwrap_or(0) >= 32
+                            && post_info.store_pristine == Some(false)
+                            && all_ready
+                        {
+                            used_one_command = true;
+                            enabled_no_pristine = true;
+                            updated_wc_count = roots_after.len();
+                            externals_updated_count = roots_after.len().saturating_sub(1);
+                        } else {
+                            self.runner.log_activity_line(
+                                &activity_tid,
+                                "svn upgrade",
+                                "One-command upgrade left main WC or externals on store-pristine=yes; continuing with manual wc.db + svn update path...",
+                            );
+                        }
+                    }
+                }
+                Err(SvnError::CommandFailed { ref stderr, .. })
+                    if stderr.to_lowercase().contains("store-pristine")
+                        || stderr.to_lowercase().contains("doesn't accept option")
+                        || stderr.to_lowercase().contains("invalid option") =>
+                {
+                    self.runner.log_activity_line(
+                        &activity_tid,
+                        "svn upgrade",
+                        "Client rejected --store-pristine on `svn upgrade`; falling back to manual upgrade path (upgrade -> wc.db -> svn update)...",
+                    );
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        // Path 2 (Manual path for Apache Subversion 1.15 community client):
+        // 1. `svn upgrade --compatible-version=1.15 <wc_root>` (upgrades main WC + externals)
+        // 2. Update `SETTINGS.store_pristine = 0` in every `.svn/wc.db` (main WC + externals)
+        //    using actual WCROOT ids (never hardcoding wc_id = 1, never modifying PRISTINE.hydrated
+        //    or manually deleting `.svn/pristine`).
+        // 3. `svn update <wc_root>` so Subversion 1.15 dehydrates unmodified pristines cleanly.
+        if !used_one_command {
+            self.runner.log_activity_line(
+                &activity_tid,
+                "svn upgrade",
+                format!(
+                    "Step 1/3: Running `svn upgrade --compatible-version={}` on working copy (and externals)...",
+                    target_cv
+                ),
+            );
+            let upgrade_args = vec![
+                "upgrade".to_string(),
+                format!("--compatible-version={}", target_cv),
+                wc_root.clone(),
+            ];
+            let (up_out, up_err) = self
+                .runner
+                .run_text(upgrade_args, None, Some(&wc_root), task_id.clone(), true)
+                .await?;
+            if !up_out.trim().is_empty() {
+                all_stdout.push(up_out.trim().to_string());
+            }
+            if !up_err.trim().is_empty() {
+                all_stderr.push(up_err.trim().to_string());
+            }
+
+            let mid_info = self.info(&wc_root, None, None).await?;
+            if !mid_info.wc_root.is_empty() {
+                wc_root = mid_info.wc_root.clone();
+            }
+            let mid_fmt = mid_info.wc_format.unwrap_or(0);
+            if mid_fmt < 32 {
+                return Err(SvnError::CommandFailed {
+                    code: None,
+                    stderr: format!(
+                        "Working copy '{}' remained at Format {} after svn upgrade; Format 32 is required for Pristines on Demand.",
+                        wc_root, mid_fmt
+                    ),
+                    command: "svn upgrade".to_string(),
+                });
+            }
+            if pre_format.map(|pf| mid_fmt > pf).unwrap_or(true) {
+                upgraded_format = true;
+            }
+
+            // Discover main WC + every nested directory external under wc_root.
+            let discovered_roots = Self::discover_roots_async(&wc_root).await;
+            let main_root_path = PathBuf::from(&wc_root);
+
+            self.runner.log_activity_line(
+                &activity_tid,
+                "svn upgrade",
+                format!(
+                    "Step 2/3: Updating SETTINGS.store_pristine = 0 in {} working copy database(s)...",
+                    discovered_roots.len()
+                ),
+            );
+
+            for root in &discovered_roots {
+                let root_str = root.to_string_lossy().to_string();
+                let is_external = root != &main_root_path;
+
+                // Ensure nested directory externals are also upgraded to Format 32 before updating wc.db.
+                let db_info = {
+                    let p = root.clone();
+                    tokio::task::spawn_blocking(move || inspect_wc_db(&p))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                };
+                if db_info.as_ref().map(|s| s.wc_format < 32).unwrap_or(true) {
+                    let ext_up_args = vec![
+                        "upgrade".to_string(),
+                        format!("--compatible-version={}", target_cv),
+                        root_str.clone(),
+                    ];
+                    let (ext_out, ext_err) = self
+                        .runner
+                        .run_text(ext_up_args, None, Some(&root_str), task_id.clone(), true)
+                        .await?;
+                    if !ext_out.trim().is_empty() {
+                        all_stdout.push(ext_out.trim().to_string());
+                    }
+                    if !ext_err.trim().is_empty() {
+                        all_stderr.push(ext_err.trim().to_string());
+                    }
+                }
+
+                let p = root.clone();
+                let db_outcome = tokio::task::spawn_blocking(move || {
+                    enable_no_pristine_in_wc_db(&p)
+                })
+                .await
+                .map_err(|e| SvnError::Io {
+                    message: format!("Failed to join wc.db task: {}", e),
+                })??;
+
+                if db_outcome.changed {
+                    enabled_no_pristine = true;
+                    updated_wc_count += 1;
+                    if is_external {
+                        externals_updated_count += 1;
+                    }
+                }
+            }
+
+            // Step 3/3: Run `svn update <wc_root>` (without --ignore-externals) so Subversion 1.15
+            // itself dehydrates unmodified pristine files and sets PRISTINE.hydrated = 0 across
+            // both the main WC and all directory externals.
+            self.runner.log_activity_line(
+                &activity_tid,
+                "svn upgrade",
+                "Step 3/3: Running `svn update` to clean unmodified pristine caches (including externals)...",
+            );
+            let update_args = vec!["update".to_string(), wc_root.clone()];
+            let (upd_out, upd_err) = self
+                .runner
+                .run_text(update_args, auth, Some(&wc_root), task_id.clone(), true)
+                .await?;
+            if !upd_out.trim().is_empty() {
+                all_stdout.push(upd_out.trim().to_string());
+            }
+            if !upd_err.trim().is_empty() {
+                all_stderr.push(upd_err.trim().to_string());
+            }
+        }
+
+        let final_info = self.info(&wc_root, None, None).await?;
+        let final_format = final_info.wc_format;
+        let final_store_pristine = final_info.store_pristine;
+
+        if final_format.unwrap_or(0) < 32 || final_store_pristine != Some(false) {
+            return Err(SvnError::CommandFailed {
+                code: None,
+                stderr: format!(
+                    "Upgrade finished, but svn info reports format={:?}, store_pristine={:?} for '{}'.",
+                    final_format, final_store_pristine, wc_root
+                ),
+                command: "svn upgrade".to_string(),
+            });
+        }
+
+        let final_roots = Self::discover_roots_async(&wc_root).await;
+        let pristine_bytes_after =
+            Self::measure_pristine_bytes_for_roots(final_roots.clone()).await;
+        let freed_bytes = pristine_bytes_before.saturating_sub(pristine_bytes_after);
+        let (_, dehydrated_count, retained_hydrated_count) =
+            Self::inspect_all_roots(final_roots).await;
+
+        let upgrade_path = if used_one_command {
+            "one-command".to_string()
+        } else {
+            "manual".to_string()
+        };
+
+        self.runner.log_activity_line(
+            &activity_tid,
+            "svn upgrade",
+            format!(
+                "Completed ({} path): Format {}, store-pristine=no, updated {} wc.db ({} external(s)), dehydrated {} pristine(s) ({} retained), reclaimed {} bytes.",
+                upgrade_path,
+                final_format.unwrap_or(32),
+                updated_wc_count,
+                externals_updated_count,
+                dehydrated_count,
+                retained_hydrated_count,
+                freed_bytes
+            ),
+        );
+
+        let base = Self::to_output_result(all_stdout.join("\n"), all_stderr.join("\n"));
+
+        Ok(UpgradeResult {
+            stdout: base.stdout,
+            stderr: base.stderr,
+            lines: base.lines,
+            upgrade_path,
+            wc_format: final_format,
+            store_pristine: final_store_pristine,
+            upgraded_format,
+            enabled_no_pristine,
+            updated_wc_count,
+            externals_updated_count,
+            pristine_bytes_before,
+            pristine_bytes_after,
+            freed_bytes,
+            dehydrated_count,
+            retained_hydrated_count,
+        })
     }
 
     pub async fn export(
@@ -2627,5 +3135,41 @@ mod tests {
         );
         assert!(!used_explicit);
         assert!(explicit_args.windows(2).any(|w| w == ["-r", "99:1"]));
+    }
+
+    #[test]
+    fn detects_upgrade_store_pristine_support_from_help_output() {
+        let official_help = r#"upgrade: Upgrade the metadata storage format for a working copy.
+usage: upgrade [WCPATH[@]...]
+
+Valid options:
+  -q [--quiet]             : print nothing, or only summary information
+  --compatible-version ARG : use working copy format compatible with version ARG
+"#;
+        assert!(!SvnClient::help_output_supports_upgrade_store_pristine(
+            official_help
+        ));
+
+        let custom_help = r#"upgrade: Upgrade the metadata storage format for a working copy.
+usage: upgrade [WCPATH[@]...]
+
+Valid options:
+  -q [--quiet]             : print nothing, or only summary information
+  --compatible-version ARG : use working copy format compatible with version ARG
+  --store-pristine ARG     : configure pristine storage (yes or no)
+"#;
+        assert!(SvnClient::help_output_supports_upgrade_store_pristine(
+            custom_help
+        ));
+    }
+
+    #[test]
+    fn recognizes_format_32_target_versions() {
+        assert!(SvnClient::is_format32_target_version(Some("1.15")));
+        assert!(SvnClient::is_format32_target_version(Some("1.15.0")));
+        assert!(SvnClient::is_format32_target_version(Some("1.16")));
+        assert!(!SvnClient::is_format32_target_version(Some("1.14")));
+        assert!(!SvnClient::is_format32_target_version(Some("1.8")));
+        assert!(!SvnClient::is_format32_target_version(None));
     }
 }

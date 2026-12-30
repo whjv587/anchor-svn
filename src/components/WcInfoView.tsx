@@ -50,7 +50,12 @@ export function WcInfoView({
   const [loadingStats, setLoadingStats] = useState(false);
 
   const loadStats = async (force = false) => {
-    const cached = wcCache.getDiskStatsCache(wcPath, info?.revision, info?.wcFormat);
+    const cached = wcCache.getDiskStatsCache(
+      wcPath,
+      info?.revision,
+      info?.wcFormat,
+      info?.storePristine
+    );
     if (cached) {
       setStats(cached.stats);
       if (!force && !cached.dirty && Date.now() - cached.updatedAt < 30_000) {
@@ -60,7 +65,13 @@ export function WcInfoView({
     setLoadingStats(true);
     try {
       const s = await api.wcDiskStats(wcPath);
-      wcCache.setDiskStatsCache(wcPath, s, info?.revision, info?.wcFormat);
+      wcCache.setDiskStatsCache(
+        wcPath,
+        s,
+        info?.revision,
+        info?.wcFormat,
+        info?.storePristine
+      );
       setStats(s);
     } catch (err) {
       onError(err);
@@ -72,7 +83,7 @@ export function WcInfoView({
   useEffect(() => {
     void loadStats(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wcPath, info?.revision, info?.wcFormat]);
+  }, [wcPath, info?.revision, info?.wcFormat, info?.storePristine]);
 
   const metaOnlyBytes = stats ? Math.max(0, stats.svnDirBytes - stats.pristineBytes) : 0;
   const totalBytes = stats ? stats.wcBytes + stats.svnDirBytes : 0;
@@ -97,9 +108,14 @@ export function WcInfoView({
                 <ArrowUpCircle size={13} />
                 {dict.info.upgradeBtn}
               </button>
-            ) : (
+            ) : info?.wcFormat != null && info.wcFormat >= 32 && info.storePristine !== false ? (
+              <button className="btn sm primary" onClick={onOpenUpgrade}>
+                <Sparkles size={13} />
+                {dict.info.enableNoPristineBtn}
+              </button>
+            ) : info?.wcFormat != null && info.wcFormat >= 32 && info.storePristine === false ? (
               <span className="st-badge st-added">{dict.info.alreadyLatest}</span>
-            )}
+            ) : null}
           </div>
         </div>
 
