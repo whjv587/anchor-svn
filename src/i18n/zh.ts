@@ -297,7 +297,7 @@ export const zh = {
     viewCommitDiff: "查看本次提交差异",
     updateToRev: "更新到此版本",
     revertToRev: "还原到此版本",
-    confirmRevertToRev: "将 {name} 的内容恢复为 r{rev} 时的样子？\n\n结果是一份本地修改，检查后需要提交才会生效。",
+    confirmRevertToRev: "将 {name} 的内容恢复为 r{rev} 时的样子？\n\n会先更新到最新版本，再恢复旧内容。结果是一份本地修改，检查后需要提交才会生效。",
     reverseMerge: "反向合并此版本",
     mergeToWc: "合并此版本到当前工作副本",
     branchFromRev: "从此版本创建分支/标签",

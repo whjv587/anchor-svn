@@ -422,6 +422,12 @@ async fn search_covers_history_and_a_file_can_go_back_to_a_revision() {
     assert_eq!((r.changes.len(), r.conflicts), (1, 0));
     assert_eq!(f.read("a.txt"), b"v1\n");
     assert_eq!(f.status().await, st(&[("a.txt", "modified")]));
+
+    // Right after a commit the working copy has mixed revisions.
+    f.write("a.txt", "v5\n");
+    f.client.commit(&wc, &v(&["a.txt"]), "v5", false, None, None, None).await.unwrap();
+    f.client.revert_to_revision(&wc, &wc, 3, None, None).await.unwrap();
+    assert_eq!(f.read("a.txt"), b"v1\n");
 }
 
 #[tokio::test]

@@ -299,7 +299,7 @@ export const en: I18nDict = {
     viewCommitDiff: "View Commit Diff",
     updateToRev: "Update to Revision",
     revertToRev: "Revert to This Revision",
-    confirmRevertToRev: "Restore {name} to its content at r{rev}?\n\nThis creates a local change. Review and commit it to take effect.",
+    confirmRevertToRev: "Restore {name} to its content at r{rev}?\n\nIt is updated to the latest revision first. This creates a local change. Review and commit it to take effect.",
     reverseMerge: "Reverse Merge Revision",
     mergeToWc: "Merge this revision into the working copy",
     branchFromRev: "Branch/Tag from Revision",

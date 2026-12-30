@@ -1941,6 +1941,14 @@ impl SvnClient {
         auth: Option<&AuthOptions>,
         task_id: Option<String>,
     ) -> Result<UpdateResult, SvnError> {
+        // A commit leaves mixed revisions behind, which svn refuses to merge into.
+        let paths = [rel.to_string()];
+        let updated = self
+            .update(wc_path, &paths, None, None, false, auth, task_id.clone())
+            .await?;
+        if updated.conflicts > 0 {
+            return Ok(updated);
+        }
         let target = Self::resolve_target_path(wc_path, rel);
         let mut args = ["merge", "--accept", "postpone", "-r"].map(String::from).to_vec();
         args.extend([format!("BASE:{revision}"), target.clone(), target]);
