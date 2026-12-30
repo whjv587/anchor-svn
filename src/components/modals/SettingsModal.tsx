@@ -1,3 +1,4 @@
+import { fmt } from "../../i18n";
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AlertCircle, CheckCircle2, FolderOpen, RotateCcw, X } from "lucide-react";
@@ -313,6 +314,22 @@ export function SettingsModal({ dict, settings, svnVersion, onSave, onClose }: S
             />
             {dict.modals.settings.diffShowFullFile}
           </label>
+
+          <div className="form-field">
+            <label className="form-label">{dict.modals.settings.remoteCheck}</label>
+            <select
+              className="select"
+              value={draft.remoteCheckMinutes ?? 0}
+              onChange={(e) => setDraft({ ...draft, remoteCheckMinutes: Number(e.target.value) })}
+            >
+              <option value={0}>{dict.modals.settings.remoteCheckOff}</option>
+              {[5, 15, 30, 60].map((n) => (
+                <option key={n} value={n}>
+                  {fmt(dict.modals.settings.remoteCheckEvery, { count: n })}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <div className="form-field">
             <label className="form-label">{dict.modals.settings.externalEditor}</label>

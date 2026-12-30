@@ -518,6 +518,9 @@ pub struct AppSettings {
     pub external_editor: Option<String>,
     #[serde(default)]
     pub diff_show_full_file: bool,
+    /// Minutes between background checks for incoming changes; 0 turns them off
+    #[serde(default)]
+    pub remote_check_minutes: u32,
 }
 
 impl Default for AppSettings {
@@ -530,6 +533,7 @@ impl Default for AppSettings {
             default_compatible_version: Some("1.15".to_string()),
             external_editor: None,
             diff_show_full_file: false,
+            remote_check_minutes: 0,
         }
     }
 }

@@ -3045,6 +3045,29 @@ impl SvnClient {
         Ok(Self::to_output_result(stdout, stderr))
     }
 
+    /// Imports the contents of a local folder into a new repository folder.
+    pub async fn import(
+        &self,
+        source: &str,
+        url: &str,
+        message: &str,
+        auth: Option<&AuthOptions>,
+    ) -> Result<CommandOutputResult, SvnError> {
+        // svn would mix the files into an existing folder.
+        if self.info(url, None, auth).await.is_ok() {
+            return Err(SvnError::AlreadyExists { path: url.to_string() });
+        }
+        let mf = self.write_temp_message(message)?;
+        let mut args = vec!["import".to_string(), "-F".to_string()];
+        args.push(mf.to_string_lossy().to_string());
+        // Unlike other commands, import takes both paths literally, `@` included.
+        args.extend(["--encoding", "UTF-8", source, url.trim()].map(String::from));
+        let res = self.runner.run_text(args, auth, None, None, true).await;
+        let _ = std::fs::remove_file(&mf);
+        let (stdout, stderr) = res?;
+        Ok(Self::to_output_result(stdout, stderr))
+    }
+
     pub async fn remote_move(
         &self,
         src_url: &str,
@@ -3052,6 +3075,10 @@ impl SvnClient {
         message: &str,
         auth: Option<&AuthOptions>,
     ) -> Result<CommandOutputResult, SvnError> {
+        // svn would move the item inside the existing folder.
+        if self.info(dst_url, None, auth).await.is_ok() {
+            return Err(SvnError::AlreadyExists { path: dst_url.to_string() });
+        }
         let mf = self.write_temp_message(message)?;
         let args = vec![
             "move".to_string(),

@@ -152,6 +152,8 @@ pub fn run() {
             commands::svn_revert_to_revision,
             commands::preview_unversioned,
             commands::move_to_trash,
+            commands::svn_import,
+            commands::dir_has_files,
             commands::svn_upgrade,
             commands::svn_export,
             commands::svn_create_patch,

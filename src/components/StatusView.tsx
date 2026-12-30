@@ -595,7 +595,28 @@ export function StatusView({
       <div className="split-h">
         {/* Left: Status Table or Tree */}
         <div style={{ width: `${splitPct}%`, display: "flex", flexDirection: "column", minWidth: 260, overflow: "hidden", borderRight: "1px solid var(--border-subtle)" }}>
-          <div className="list-scroll">
+          <div
+            className="list-scroll"
+            tabIndex={0}
+            onKeyDown={(ev) => {
+              if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+              const rows = [...ev.currentTarget.querySelectorAll<HTMLElement>("tr[data-path]")];
+              if (rows.length === 0) return;
+              const onControl = (ev.target as HTMLElement).closest("input, button, select");
+              if (ev.key === " " && focusedPath && !onControl) {
+                ev.preventDefault();
+                toggleSelect(focusedPath);
+              } else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+                ev.preventDefault();
+                const at = rows.findIndex((r) => r.dataset.path === focusedPath);
+                const step = ev.key === "ArrowDown" ? 1 : -1;
+                const row = rows[at < 0 ? 0 : Math.min(rows.length - 1, Math.max(0, at + step))];
+                const next = entries.find((e) => e.relPath === row.dataset.path);
+                row.scrollIntoView({ block: "nearest" });
+                if (next && next.relPath !== focusedPath) onFocusPath(next);
+              }
+            }}
+          >
             {loading && !hasCachedData && entries.length === 0 ? (
               <ViewSkeleton variant="table" label={dict.loading.refreshing} rows={8} />
             ) : filtered.length === 0 ? (
@@ -656,6 +677,7 @@ export function StatusView({
                         return (
                           <tr
                             key={e.relPath}
+                            data-path={e.relPath}
                             className={`row-item ${isFocused ? "selected" : ""}`}
                             onClick={() => onFocusPath(e)}
                             onContextMenu={(ev) => onRowContextMenu(ev, e)}

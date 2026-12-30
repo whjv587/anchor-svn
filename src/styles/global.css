@@ -1999,6 +1999,14 @@ button:disabled {
   animation: toastIn 0.16s ease-out;
 }
 
+.list-scroll:focus {
+  outline: none;
+}
+
+.list-scroll:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
 .commit-preview {
   display: flex;
   height: 260px;

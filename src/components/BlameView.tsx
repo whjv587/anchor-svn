@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FileCode2, GitCompare, Search } from "lucide-react";
+import { FileCode2, GitCompare, History, Search } from "lucide-react";
+import { fmt } from "../i18n";
 import type { I18nDict } from "../i18n/zh";
 import type { BlameLine } from "../types/svn";
 import { formatCompactDate, joinPath } from "../lib/format";
@@ -27,6 +28,7 @@ export function BlameView({
   const [lines, setLines] = useState<BlameLine[]>([]);
   const [loading, setLoading] = useState(false);
   const [useMergeHistory, setUseMergeHistory] = useState(false);
+  const [atRev, setAtRev] = useState<number | null>(null);
   const reqIdRef = useRef(0);
 
   const resolveWcRelPath = (raw: string): string | null => {
@@ -44,7 +46,7 @@ export function BlameView({
 
   const wcRelPath = useMemo(() => resolveWcRelPath(target), [target, wcPath]);
 
-  const load = async (pathOrUrl: string, merge = useMergeHistory) => {
+  const load = async (pathOrUrl: string, merge = useMergeHistory, rev: number | null = null) => {
     const trimmed = pathOrUrl.trim();
     if (!trimmed) return;
     reqIdRef.current += 1;
@@ -55,12 +57,13 @@ export function BlameView({
         : trimmed;
     setLoading(true);
     try {
-      const data = await api.blame(resolved, null, merge);
+      const data = await api.blame(resolved, rev == null ? null : String(rev), merge);
       if (reqId !== reqIdRef.current) return;
       setLines(data);
+      setAtRev(rev);
     } catch (err) {
       if (reqId === reqIdRef.current) {
-        setLines([]);
+        if (rev == null) setLines([]);
         onError(err);
       }
     } finally {
@@ -114,6 +117,11 @@ export function BlameView({
               }}
             />
           </div>
+          {atRev != null && (
+            <button className="btn sm" disabled={loading} onClick={() => void load(target, useMergeHistory)}>
+              {fmt(dict.blame.backToLatest, { rev: atRev })}
+            </button>
+          )}
           <label className="checkbox-row" style={{ fontSize: 11.8, color: "var(--text-secondary)" }}>
             <input
               type="checkbox"
@@ -187,6 +195,20 @@ export function BlameView({
                     }
                   >
                     {line.revision != null ? `r${line.revision}` : "—"}
+                    {line.revision != null && line.revision > 1 && (
+                      <button
+                        className="mini-icon-btn blame-prev"
+                        disabled={loading}
+                        title={fmt(dict.blame.beforeRev, { rev: line.revision })}
+                        aria-label={fmt(dict.blame.beforeRev, { rev: line.revision })}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void load(target, useMergeHistory, line.revision! - 1);
+                        }}
+                      >
+                        <History size={11} />
+                      </button>
+                    )}
                   </td>
                   <td className="blame-author" style={{ background: revBg(line.revision) }} title={line.author || ""}>
                     {line.author || "—"}

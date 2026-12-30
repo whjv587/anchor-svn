@@ -977,6 +977,23 @@ pub async fn svn_apply_patch(
 }
 
 #[tauri::command]
+pub async fn svn_import(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source: String,
+    url: String,
+    message: String,
+    auth: Option<AuthOptions>,
+) -> Result<CommandOutputResult, SvnError> {
+    state.client(&app)?.import(&source, &url, &message, auth.as_ref()).await
+}
+
+#[tauri::command]
+pub fn dir_has_files(path: String) -> bool {
+    std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+#[tauri::command]
 pub async fn svn_remote_mkdir(
     app: AppHandle,
     state: State<'_, AppState>,

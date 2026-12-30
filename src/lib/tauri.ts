@@ -712,6 +712,24 @@ export const api = {
       })
     ),
 
+  importFolder: (source: string, url: string, message: string) =>
+    withAuthRetry(null, (auth) =>
+      invoke<CommandOutputResult>("svn_import", { source, url, message, auth })
+    ),
+
+  dirHasFiles: (path: string) => invoke<boolean>("dir_has_files", { path }),
+
+  /** For background use: fails instead of asking for credentials. */
+  remoteStatusQuiet: (wcPath: string) =>
+    invoke<StatusEntry[]>("svn_status", {
+      wcPath,
+      checkUpdates: true,
+      includeUnversioned: false,
+      includeAll: false,
+      auth: sessionSslTrust ? { trustServerCertFailures: sessionSslTrust } : null,
+      taskId: null,
+    }),
+
   remoteDelete: (url: string, message: string, auth?: AuthOptions | null) =>
     withAuthRetry(auth, (resolvedAuth) =>
       invoke<CommandOutputResult>("svn_remote_delete", { url, message, auth: resolvedAuth })

@@ -426,6 +426,7 @@ export interface AppSettings {
   defaultCompatibleVersion?: string | null;
   externalEditor?: string | null;
   diffShowFullFile?: boolean;
+  remoteCheckMinutes?: number;
 }
 
 export type ExternalOpenMode = "editor" | "default" | "open_with" | "reveal";

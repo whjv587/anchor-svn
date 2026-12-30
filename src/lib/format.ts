@@ -143,6 +143,18 @@ export function statusCssClass(status: string): string {
   }
 }
 
+/** Folder name for a checkout: `.../app/trunk` and `.../app/branches/x` both give `app`. */
+export function projectName(url: string): string {
+  const parts = url.trim().replace(/^[a-z+]+:\/\/[^/]*/i, "").split("/").filter(Boolean);
+  const layout = parts.findIndex((p) => ["trunk", "branches", "tags"].includes(p));
+  const name = (layout > 0 ? parts[layout - 1] : parts[parts.length - 1]) ?? "";
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
+
 export function joinPath(base: string, rel: string): string {
   const b = base.replace(/[\\/]+$/, "");
   const r = rel.replace(/^[\\/]+/, "");

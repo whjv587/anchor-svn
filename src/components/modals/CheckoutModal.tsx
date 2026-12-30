@@ -3,6 +3,10 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Database, FolderOpen, X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
 import type { CheckoutOptions, SvnVersionInfo } from "../../types/svn";
+import { fmt } from "../../i18n";
+import { confirmDialog } from "../../lib/dialog";
+import { joinPath, projectName } from "../../lib/format";
+import { api } from "../../lib/tauri";
 import { ModalProgressStrip, Spinner } from "../LoadingUI";
 import { RevisionPicker } from "../RevisionPicker";
 
@@ -40,11 +44,23 @@ export function CheckoutModal({
 
   const pickDir = async () => {
     const selected = await open({ directory: true, multiple: false });
-    if (typeof selected === "string") setTargetDir(selected);
+    if (typeof selected !== "string") return;
+    // A folder that already holds files is most likely the parent for the new project.
+    const name = projectName(url);
+    setTargetDir(name && (await api.dirHasFiles(selected)) ? joinPath(selected, name) : selected);
   };
 
   const handleSubmit = async () => {
     if (submitting || !url.trim() || !targetDir.trim()) return;
+    if (await api.dirHasFiles(targetDir.trim())) {
+      const ok = await confirmDialog({
+        title: dict.modals.checkout.notEmptyTitle,
+        message: fmt(dict.modals.checkout.notEmpty, { path: targetDir.trim() }),
+        confirmLabel: dict.modals.checkout.notEmptyConfirm,
+        danger: true,
+      });
+      if (!ok) return;
+    }
     setSubmitting(true);
     try {
       await onSubmit({

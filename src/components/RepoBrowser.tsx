@@ -11,14 +11,17 @@ import {
   GitMerge,
   History,
   Lock,
+  Pencil,
   RefreshCw,
   Server,
   Trash2,
+  Upload,
 } from "lucide-react";
+import { open } from "@tauri-apps/plugin-dialog";
 import type { I18nDict } from "../i18n/zh";
 import type { RepoEntry } from "../types/svn";
 import { fmt } from "../i18n";
-import { formatBytes, formatShortDate, splitForMiddleEllipsis } from "../lib/format";
+import { baseName, formatBytes, formatShortDate, splitForMiddleEllipsis } from "../lib/format";
 import { api } from "../lib/tauri";
 import { promptDialog } from "../lib/dialog";
 import { IndeterminateBar, Spinner, ViewSkeleton } from "./LoadingUI";
@@ -66,7 +69,7 @@ export function RepoBrowser({
   const [selected, setSelected] = useState<RepoEntry | null>(null);
   const [loading, setLoading] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
-  const [mutating, setMutating] = useState<"mkdir" | "delete" | null>(null);
+  const [mutating, setMutating] = useState<"mkdir" | "delete" | "rename" | "import" | null>(null);
   const [filePreview, setFilePreview] = useState<{ name: string; content: string } | null>(null);
   const listReqIdRef = useRef(0);
   const previewReqIdRef = useRef(0);
@@ -196,6 +199,59 @@ export function RepoBrowser({
     }
   };
 
+  const handleRename = async (entry: RepoEntry) => {
+    if (mutating) return;
+    const res = await promptDialog({
+      title: dict.repo.rename,
+      message: dict.repo.renameHint,
+      fields: [
+        { key: "url", label: dict.common.url, defaultValue: entry.fullUrl, required: true, monospace: true },
+        { key: "message", label: dict.repo.commitMsgPrompt, placeholder: `Rename ${entry.name}` },
+      ],
+      confirmLabel: dict.common.confirm,
+    });
+    const dst = res?.url?.trim().replace(/\/+$/, "");
+    if (!res || !dst || dst === entry.fullUrl) return;
+    setMutating("rename");
+    try {
+      await api.remoteMove(entry.fullUrl, dst, res.message?.trim() || `Rename ${entry.name}`);
+      onNotify(dict.toast.committed, "success");
+      await loadDir(currentUrl);
+    } catch (err) {
+      onError(err);
+    } finally {
+      setMutating(null);
+    }
+  };
+
+  const handleImport = async () => {
+    if (mutating) return;
+    const source = await open({ directory: true, multiple: false });
+    if (typeof source !== "string") return;
+    const res = await promptDialog({
+      title: dict.repo.importFolder,
+      message: fmt(dict.repo.importHint, { path: source }),
+      fields: [
+        { key: "name", label: dict.repo.folderNamePrompt, defaultValue: baseName(source), required: true, monospace: true },
+        { key: "message", label: dict.repo.commitMsgPrompt, placeholder: `Import ${baseName(source)}` },
+      ],
+      confirmLabel: dict.repo.importFolder,
+    });
+    const name = res?.name?.trim();
+    if (!res || !name) return;
+    setMutating("import");
+    try {
+      const url = `${currentUrl.replace(/\/+$/, "")}/${name}`;
+      await api.importFolder(source, url, res.message?.trim() || `Import ${name}`);
+      onNotify(dict.toast.committed, "success");
+      await loadDir(currentUrl);
+    } catch (err) {
+      onError(err);
+    } finally {
+      setMutating(null);
+    }
+  };
+
   const handleDelete = async (entry: RepoEntry) => {
     if (mutating) return;
     const res = await promptDialog({
@@ -287,6 +343,9 @@ export function RepoBrowser({
         </div>
 
         <div className="subbar-group">
+          <button className="btn sm" onClick={() => void handleImport()} disabled={loading || Boolean(mutating)} title={dict.repo.importFolder}>
+            {mutating === "import" ? <Spinner size={12} /> : <Upload size={12} />}
+          </button>
           <button className="btn sm" onClick={handleMkdir} disabled={loading || Boolean(mutating)} title={dict.repo.newFolder}>
             {mutating === "mkdir" ? <Spinner size={13} /> : <FolderPlus size={13} />}
             {dict.repo.newFolder}
@@ -370,6 +429,14 @@ export function RepoBrowser({
               )}
               <button className="btn sm" onClick={() => void handleCopyUrl(selected.fullUrl)} title={dict.repo.copyUrl}>
                 <Copy size={12} />
+              </button>
+              <button
+                className="btn sm"
+                disabled={loading || Boolean(mutating)}
+                onClick={() => void handleRename(selected)}
+                title={dict.repo.rename}
+              >
+                {mutating === "rename" ? <Spinner size={12} /> : <Pencil size={12} />}
               </button>
               <button
                 className="btn sm danger"

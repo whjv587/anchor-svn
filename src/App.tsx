@@ -966,6 +966,29 @@ export default function App() {
     };
   }, [activeWcPath, includeAllFiles, refreshWc]);
 
+  const remoteCheckMinutes = config?.settings.remoteCheckMinutes ?? 0;
+  useEffect(() => {
+    if (!activeWcPath || remoteCheckMinutes <= 0) return;
+    const wcPath = activeWcPath;
+    const timer = window.setInterval(async () => {
+      if (activeOpsRef.current.some((op) => !op.background)) return;
+      try {
+        const before = await api.wcInfo(wcPath, null);
+        const entries = await api.remoteStatusQuiet(wcPath);
+        if (activeWcPathRef.current !== wcPath || activeOpsRef.current.some((op) => !op.background)) return;
+        remoteStateRef.current.apply(wcPath, before.revision, entries, true);
+        void refreshWc(wcPath, false, includeAllFiles, {
+          background: true,
+          reason: "fs-watch",
+          cacheHit: true,
+        });
+      } catch {
+        // Offline or credentials needed: the manual check reports it.
+      }
+    }, remoteCheckMinutes * 60_000);
+    return () => window.clearInterval(timer);
+  }, [activeWcPath, includeAllFiles, refreshWc, remoteCheckMinutes]);
+
   const modifiedCount = useMemo(
     () => statusEntries.filter((s) => isModifiedLike(s.itemStatus, s.propsStatus, s.treeConflicted)).length,
     [statusEntries]
@@ -1238,6 +1261,35 @@ export default function App() {
       if (res.conflicts > 0) notifyUpdate(wcPath, { ...res, revision: rev }, false);
       else notifyForWc(wcPath, fmt(dict.toast.revertedToRev, { rev, count: res.changes.length }), "success");
     });
+  };
+
+  /** Locks files; when someone else holds a lock, shows who and offers to take it over. */
+  const handleLock = async (wcPath: string, paths: string[], message: string, force = false) => {
+    try {
+      await runTrackedOp(
+        { kind: "lock", label: dict.loading.locking, wcPath, blocking: true },
+        async () => {
+          await api.lock(wcPath, paths, message, force);
+          await refreshWc(wcPath, false, includeAllFiles, { reason: "write" });
+        }
+      );
+    } catch (err) {
+      const text = formatErrorMessage(err);
+      if (force || !text.includes("W160035")) {
+        handleError(err, wcPath);
+        return;
+      }
+      const holders = [...text.matchAll(/Path '(.+?)' is already locked by user '(.+?)'/g)]
+        .map(([, path, user]) => `• ${path} (${user})`)
+        .join("\n");
+      const ok = await confirmDialog({
+        title: dict.status.lockTakenTitle,
+        message: `${dict.status.lockTaken}\n\n${holders || text}`,
+        confirmLabel: dict.status.lockSteal,
+        danger: true,
+      });
+      if (ok) await handleLock(wcPath, paths, message, true);
+    }
   };
 
   const handleShelve = async (wcPath: string, paths: string[]) => {
@@ -2385,19 +2437,35 @@ export default function App() {
                       ],
                     });
                     if (!res) return;
-                    try {
-                      await runTrackedOp(
-                        { kind: "lock", label: dict.loading.locking, wcPath, blocking: true },
-                        async () => {
-                          await api.lock(wcPath, lockableTargets, res.msg ?? "", false);
-                          await refreshWc(wcPath, false, includeAllFiles, { reason: "write" });
-                        }
-                      );
-                    } catch (err) {
-                      handleError(err, wcPath);
-                    }
+                    await handleLock(wcPath, lockableTargets, res.msg ?? "");
                   },
                 },
+            ...(!isLocked && entry.repoLockOwner
+              ? [
+                  {
+                    id: "break-lock",
+                    label: fmt(dict.status.ctxBreakLock, { user: entry.repoLockOwner }),
+                    icon: <Unlock size={13} />,
+                    danger: true,
+                    onClick: async () => {
+                      const ok = await confirmDialog({
+                        title: dict.status.breakLockTitle,
+                        message: fmt(dict.status.confirmBreakLock, {
+                          user: entry.repoLockOwner ?? "",
+                          name: entry.name,
+                        }),
+                        confirmLabel: dict.common.confirm,
+                        danger: true,
+                      });
+                      if (!ok) return;
+                      await runWrite(wcPath, "unlock", dict.loading.unlocking, async () => {
+                        await api.unlock(wcPath, [entry.relPath], true);
+                        remoteStateRef.current.clear(wcPath);
+                      });
+                    },
+                  },
+                ]
+              : []),
           ]
         : []),
 
