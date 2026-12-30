@@ -208,7 +208,7 @@ async fn end_to_end_svn_1_15_features() {
 
     // 6. Properties + svn:ignore + changelist + lock/unlock
     client
-        .add_to_ignore(&wc32_s, "*.log")
+        .add_to_ignore(&wc32_s, "*.log", false)
         .await
         .expect("add_to_ignore");
     let props = client.proplist(&wc32_s, false, None).await.expect("proplist");

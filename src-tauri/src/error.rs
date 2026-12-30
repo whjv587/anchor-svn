@@ -30,6 +30,9 @@ pub enum SvnError {
     #[error("Conflict detected: {message}")]
     Conflict { message: String },
 
+    #[error("Out of date: {message}")]
+    OutOfDate { message: String },
+
     #[error("Already exists: {path}")]
     AlreadyExists { path: String },
 
@@ -149,11 +152,19 @@ impl SvnError {
             };
         }
 
+        if stderr.contains("E155011")
+            || stderr.contains("E160028")
+            || lower.contains("is out of date")
+        {
+            return SvnError::OutOfDate {
+                message: stderr.trim().to_string(),
+            };
+        }
+
         // Conflict errors
         if stderr.contains("E155015")
             || stderr.contains("E155023")
             || lower.contains("remains in conflict")
-            || lower.contains("is out of date")
         {
             return SvnError::Conflict {
                 message: stderr.trim().to_string(),

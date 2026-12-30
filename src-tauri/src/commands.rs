@@ -665,9 +665,52 @@ pub async fn svn_add_to_ignore(
     state: State<'_, AppState>,
     parent_dir: String,
     pattern: String,
+    recursive: bool,
 ) -> Result<CommandOutputResult, SvnError> {
     let client = state.client(&app)?;
-    client.add_to_ignore(&parent_dir, &pattern).await
+    client.add_to_ignore(&parent_dir, &pattern, recursive).await
+}
+
+#[tauri::command]
+pub async fn svn_repair_move(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    wc_path: String,
+    from: String,
+    to: String,
+) -> Result<(), SvnError> {
+    state.client(&app)?.repair_move(&wc_path, &from, &to).await
+}
+
+#[tauri::command]
+pub async fn svn_revert_to_revision(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    wc_path: String,
+    path: String,
+    revision: i64,
+    auth: Option<AuthOptions>,
+    task_id: Option<String>,
+) -> Result<UpdateResult, SvnError> {
+    let client = state.client(&app)?;
+    client.revert_to_revision(&wc_path, &path, revision, auth.as_ref(), task_id).await
+}
+
+#[tauri::command]
+pub async fn preview_unversioned(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    wc_path: String,
+    path: String,
+) -> Result<Option<DiffResult>, SvnError> {
+    let diff = state.client(&app)?.preview_unversioned(&wc_path, &path)?;
+    Ok(diff.map(|d| parse_unified_diff(&d)))
+}
+
+#[tauri::command]
+pub async fn move_to_trash(wc_path: String, paths: Vec<String>) -> Result<(), SvnError> {
+    let full: Vec<_> = paths.iter().map(|p| Path::new(&wc_path).join(p)).collect();
+    trash::delete_all(full).map_err(|e| SvnError::Io { message: e.to_string() })
 }
 
 #[tauri::command]

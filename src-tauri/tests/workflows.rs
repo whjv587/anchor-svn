@@ -383,3 +383,63 @@ async fn cleanup_preview_lists_what_would_be_deleted() {
     assert_eq!(f.client.cleanup_preview(&wc, true, false).await.unwrap(), ["new.txt"]);
     assert_eq!(f.client.cleanup_preview(&wc, false, true).await.unwrap(), ["run.log"]);
 }
+
+#[tokio::test]
+async fn commit_reports_out_of_date_and_works_after_updating() {
+    let f = Fixture::new().await;
+    let wc = s(&f.wc);
+    f.write("a.txt", "1\n2\n3\n4\n5\n");
+    f.add(&["a.txt"]).await;
+    f.commit(&f.wc, "base").await;
+    f.commit_elsewhere("a.txt", "1\n2\n3\n4\ntheirs\n").await;
+    f.write("a.txt", "mine\n2\n3\n4\n5\n");
+    let paths = v(&["a.txt"]);
+    let first = f.client.commit(&wc, &paths, "m", false, None, None, None).await;
+    assert!(matches!(first, Err(SvnError::OutOfDate { .. })), "{first:?}");
+    let up = f.client.update(&wc, &[], None, None, false, None, None).await.unwrap();
+    assert_eq!(up.conflicts, 0);
+    let done = f.client.commit(&wc, &paths, "m", false, None, None, None).await.unwrap();
+    assert!(done.stdout.contains("Committed revision 5."));
+}
+
+#[tokio::test]
+async fn search_covers_history_and_a_file_can_go_back_to_a_revision() {
+    let f = Fixture::new().await;
+    let wc = s(&f.wc);
+    f.write("a.txt", "v1\n");
+    f.add(&["a.txt"]).await;
+    f.commit(&f.wc, "needle").await;
+    for i in 2..5 {
+        f.write("a.txt", format!("v{i}\n"));
+        f.commit(&f.wc, "other").await;
+    }
+    let found = f.client.log(&wc, 2, None, None, false, false, Some("needle"), None).await.unwrap();
+    assert_eq!(found.iter().map(|e| e.revision).collect::<Vec<_>>(), [3]);
+    let many = f.client.log(&wc, 2, None, None, false, false, Some("other"), None).await.unwrap();
+    assert_eq!(many.len(), 2);
+
+    let r = f.client.revert_to_revision(&wc, "a.txt", 3, None, None).await.unwrap();
+    assert_eq!((r.changes.len(), r.conflicts), (1, 0));
+    assert_eq!(f.read("a.txt"), b"v1\n");
+    assert_eq!(f.status().await, st(&[("a.txt", "modified")]));
+}
+
+#[tokio::test]
+async fn repairs_renames_and_ignores_recursively() {
+    let f = Fixture::new().await;
+    let wc = s(&f.wc);
+    f.write("old/a.txt", "a\n");
+    f.add(&["old"]).await;
+    f.commit(&f.wc, "base").await;
+    std::fs::rename(f.wc.join("old/a.txt"), f.wc.join("b@2.txt")).unwrap();
+    f.write("b@2.txt", "a\nb\n");
+    f.client.repair_move(&wc, "old/a.txt", "b@2.txt").await.unwrap();
+    assert_eq!(f.read("b@2.txt"), b"a\nb\n");
+    assert_eq!(f.status().await, st(&[("b@2.txt", "added"), ("old/a.txt", "deleted")]));
+    f.commit(&f.wc, "rename").await;
+
+    f.write("x.log", "");
+    f.write("old/y.log", "");
+    f.client.add_to_ignore(&wc, "*.log", true).await.unwrap();
+    assert_eq!(f.status().await, st(&[(".", "normal")]));
+}

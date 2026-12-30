@@ -1632,9 +1632,12 @@ impl SvnClient {
             "log".to_string(),
             "-v".to_string(),
             "--xml".to_string(),
-            "-l".to_string(),
-            limit.to_string(),
         ];
+        // `-l` counts revisions before `--search` filters them, which would hide older matches.
+        if search.is_none_or(|q| q.trim().is_empty()) {
+            args.push("-l".to_string());
+            args.push(limit.to_string());
+        }
         if stop_on_copy {
             args.push("--stop-on-copy".to_string());
         }
@@ -1739,7 +1742,9 @@ impl SvnClient {
             Err(e) => return Err(e),
         };
 
-        parse_log_xml(&xml)
+        let mut entries = parse_log_xml(&xml)?;
+        entries.truncate(limit as usize);
+        Ok(entries)
     }
 
     pub async fn list(
@@ -1872,17 +1877,20 @@ impl SvnClient {
         Ok(Self::to_output_result(stdout, stderr))
     }
 
+    /// `recursive` also ignores matches in every subfolder.
     pub async fn add_to_ignore(
         &self,
         parent_dir: &str,
         pattern: &str,
+        recursive: bool,
     ) -> Result<CommandOutputResult, SvnError> {
+        let prop = if recursive { "svn:global-ignores" } else { "svn:ignore" };
         let existing = self
             .runner
             .run_text(
                 vec![
                     "propget".to_string(),
-                    "svn:ignore".to_string(),
+                    prop.to_string(),
                     svn_target(parent_dir),
                 ],
                 None,
@@ -1904,7 +1912,66 @@ impl SvnClient {
             lines.push(trimmed);
         }
         let next_val = format!("{}\n", lines.join("\n"));
-        self.propset(parent_dir, "svn:ignore", &next_val).await
+        self.propset(parent_dir, prop, &next_val).await
+    }
+
+    /// Turns a rename made outside svn (`from` missing, `to` unversioned) into an `svn move`.
+    pub async fn repair_move(&self, wc_path: &str, from: &str, to: &str) -> Result<(), SvnError> {
+        let (old, new) = (Self::absolute_path(wc_path, from), Self::absolute_path(wc_path, to));
+        if Path::new(&old).symlink_metadata().is_ok() {
+            return Err(SvnError::AlreadyExists { path: old });
+        }
+        if let Some(parent) = Path::new(&old).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::rename(&new, &old)?;
+        if let Err(err) = self.move_path(wc_path, from, to).await {
+            std::fs::rename(&old, &new)?;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Brings `rel` back to its content at `revision` as a local change to review and commit.
+    pub async fn revert_to_revision(
+        &self,
+        wc_path: &str,
+        rel: &str,
+        revision: i64,
+        auth: Option<&AuthOptions>,
+        task_id: Option<String>,
+    ) -> Result<UpdateResult, SvnError> {
+        let target = Self::resolve_target_path(wc_path, rel);
+        let mut args = ["merge", "--accept", "postpone", "-r"].map(String::from).to_vec();
+        args.extend([format!("BASE:{revision}"), target.clone(), target]);
+        let (stdout, stderr) =
+            self.runner.run_text(args, auth, Some(wc_path), task_id, true).await?;
+        Ok(parse_update_output(stdout, stderr, wc_path))
+    }
+
+    /// Shows a file svn does not track yet as if every line was added. `None` for binary files.
+    pub fn preview_unversioned(&self, wc_path: &str, rel: &str) -> Result<Option<String>, SvnError> {
+        const MAX_BYTES: u64 = 2 * 1024 * 1024;
+        let path = Path::new(wc_path).join(rel);
+        if std::fs::metadata(&path)?.len() > MAX_BYTES {
+            return Ok(None);
+        }
+        let bytes = std::fs::read(&path)?;
+        if crate::diff_engine::is_likely_binary(&bytes) {
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let count = text.lines().count();
+        let mut diff = format!(
+            "Index: {rel}\n{}\n--- {rel}\t(nonexistent)\n+++ {rel}\t(working copy)\n@@ -0,0 +1,{count} @@\n",
+            "=".repeat(67)
+        );
+        for line in text.lines() {
+            diff.push('+');
+            diff.push_str(line);
+            diff.push('\n');
+        }
+        Ok(Some(diff))
     }
 
     pub async fn lock(
