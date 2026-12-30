@@ -171,6 +171,12 @@ impl SvnClient {
         self.info_with_task(target, revision, auth, None).await
     }
 
+    /// For URLs about to be created, where a trailing `@1` is part of the name.
+    async fn url_exists(&self, url: &str, auth: Option<&AuthOptions>) -> bool {
+        let args = vec!["info".to_string(), "--xml".to_string(), new_url(url)];
+        self.runner.run_text(args, auth, None, None, false).await.is_ok()
+    }
+
     pub async fn info_with_task(
         &self,
         target: &str,
@@ -555,7 +561,7 @@ impl SvnClient {
     ) -> Result<CommandOutputResult, SvnError> {
         let is_remote_dst = dst.contains("://");
         // svn would silently create the copy inside the existing folder instead.
-        if is_remote_dst && self.info(dst.trim(), None, auth).await.is_ok() {
+        if is_remote_dst && self.url_exists(dst.trim(), auth).await {
             return Err(SvnError::AlreadyExists { path: dst.trim().to_string() });
         }
         let mut msg_file: Option<PathBuf> = None;
@@ -3054,7 +3060,7 @@ impl SvnClient {
         auth: Option<&AuthOptions>,
     ) -> Result<CommandOutputResult, SvnError> {
         // svn would mix the files into an existing folder.
-        if self.info(url, None, auth).await.is_ok() {
+        if self.url_exists(url, auth).await {
             return Err(SvnError::AlreadyExists { path: url.to_string() });
         }
         let mf = self.write_temp_message(message)?;
@@ -3076,7 +3082,7 @@ impl SvnClient {
         auth: Option<&AuthOptions>,
     ) -> Result<CommandOutputResult, SvnError> {
         // svn would move the item inside the existing folder.
-        if self.info(dst_url, None, auth).await.is_ok() {
+        if self.url_exists(dst_url, auth).await {
             return Err(SvnError::AlreadyExists { path: dst_url.to_string() });
         }
         let mf = self.write_temp_message(message)?;

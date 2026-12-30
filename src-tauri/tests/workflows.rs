@@ -363,11 +363,11 @@ async fn update_and_switch_report_conflicts() {
 #[tokio::test]
 async fn refuses_to_copy_onto_an_existing_branch() {
     let f = Fixture::new().await;
-    let b1 = format!("{}/branches/b1", f.repo);
+    let b1 = format!("{}/branches/b@1", f.repo);
     f.client.copy_path(&f.trunk_url, &b1, "b1", None, false, None).await.unwrap();
     let again = f.client.copy_path(&f.trunk_url, &b1, "b1", None, false, None).await;
     assert!(matches!(again, Err(SvnError::AlreadyExists { .. })));
-    assert!(f.client.list(&b1, None, None).await.unwrap().is_empty());
+    assert!(f.client.list(&format!("{b1}@"), None, None).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -459,8 +459,8 @@ async fn repository_import_and_rename_refuse_existing_targets() {
     let (one, two) = (format!("{}/one@1", f.repo), format!("{}/two", f.repo));
     f.client.import(&s(&src), &one, "导入", None).await.unwrap();
     let again = f.client.import(&s(&src), &one, "again", None).await;
-    assert!(matches!(again, Err(SvnError::AlreadyExists { .. })));
-    f.client.remote_move(&one, &two, "rename", None).await.unwrap();
+    assert!(matches!(again, Err(SvnError::AlreadyExists { .. })), "{again:?}");
+    f.client.remote_move(&format!("{one}@"), &two, "rename", None).await.unwrap();
     assert_eq!(f.client.list(&two, None, None).await.unwrap()[0].name, "sub");
     let clash = f.client.remote_move(&two, &f.trunk_url, "clash", None).await;
     assert!(matches!(clash, Err(SvnError::AlreadyExists { .. })));
