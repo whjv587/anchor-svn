@@ -159,7 +159,7 @@ export const en: I18nDict = {
     ctxLog: "Show Log",
     ctxBlame: "Blame",
     ctxProps: "Properties",
-    ctxShelve: "Shelve Changes…",
+    ctxShelve: "Shelve Selected…",
     ctxCopyRelPath: "Copy Relative Path",
     ctxCopyFullPath: "Copy Full Path",
     labels: {

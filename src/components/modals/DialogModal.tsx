@@ -51,7 +51,7 @@ export function DialogModal({ dict, request, onResolve }: DialogModalProps) {
 
         <div className="modal-body">
           {request.message && (
-            <div style={{ fontSize: 12.8, lineHeight: 1.55, color: "var(--text-secondary)", wordBreak: "break-word" }}>
+            <div style={{ fontSize: 12.8, lineHeight: 1.55, color: "var(--text-secondary)", wordBreak: "break-word", whiteSpace: "pre-line" }}>
               {request.message}
             </div>
           )}

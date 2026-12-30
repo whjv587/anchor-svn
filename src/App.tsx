@@ -1213,7 +1213,7 @@ export default function App() {
       title: dict.status.ctxShelve,
       message: fmt(dict.shelves.shelveSelected, { count: paths.length }),
       fields: [{ key: "name", label: dict.shelves.nameLabel }],
-      confirmLabel: dict.shelves.shelveBtn,
+      confirmLabel: dict.common.save,
     });
     if (!answer) return;
     try {

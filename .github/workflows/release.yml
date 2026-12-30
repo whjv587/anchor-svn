@@ -88,7 +88,7 @@ jobs:
         run: |
           npm run build
           cargo test --manifest-path src-tauri/Cargo.toml --lib
-          cargo test --manifest-path src-tauri/Cargo.toml --test svn115_integration
+          cargo test --manifest-path src-tauri/Cargo.toml --test svn115_integration --test svn_merge --test workflows
 
       - name: Build AnchorSVN.app with bundled SVN 1.15 and DMG
         run: ./scripts/build-macos.sh

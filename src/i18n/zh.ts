@@ -157,7 +157,7 @@ export const zh = {
     ctxLog: "查看日志",
     ctxBlame: "查看追溯 (Blame)",
     ctxProps: "管理属性",
-    ctxShelve: "暂存当前更改…",
+    ctxShelve: "暂存选中项…",
     ctxCopyRelPath: "复制相对路径",
     ctxCopyFullPath: "复制完整路径",
     labels: {
@@ -175,7 +175,7 @@ export const zh = {
       incomplete: "不完整",
       none: "—",
     },
-    confirmRevert: "确定要还原选中的 {count} 项吗？\n\n本地未提交的修改会被撤销。还原前会自动备份到暂存架，可以撤销。",
+    confirmRevert: "确定要还原选中的 {count} 项吗？\n\n本地未提交的修改会被丢弃。还原前会自动备份到暂存架，之后可以找回。",
     confirmRevertNoBackup: "还原没有完成：{error}\n\n要跳过备份直接还原吗？跳过后，被丢弃的修改将无法找回。",
     confirmDelete: "确定要删除选中的 {count} 个文件吗？",
     renamePrompt: "输入新的路径或文件名（相对于当前目录）：",
