@@ -28,11 +28,12 @@ import {
   Terminal,
   Trash2,
   Unlock,
+  X,
   XCircle,
 } from "lucide-react";
 
 import { fmt, getDict } from "./i18n";
-import { baseName, formatBytes, isCommitableStatus, isModifiedLike, joinPath, parentDir } from "./lib/format";
+import { baseName, formatBytes, isCommitableStatus, isModifiedLike, isTrackedCommitableStatus, joinPath, parentDir } from "./lib/format";
 import {
   api,
   formatErrorMessage,
@@ -40,6 +41,7 @@ import {
   registerAuthPromptHandler,
   type AuthPromptRequest,
 } from "./lib/tauri";
+import { describeShelfApply, describeUpdate, RemoteState } from "./lib/results";
 import { wcCache } from "./lib/wcCache";
 import { isRepoUrl, rootMergeinfoChanged, sameUrl } from "./lib/merge";
 import {
@@ -65,6 +67,7 @@ import type {
   MergeResult,
   RepoBookmark,
   StatusEntry,
+  UpdateResult,
   SvnVersionInfo,
   WcInfo,
   WorkingCopyBookmark,
@@ -106,6 +109,12 @@ interface Toast {
   id: string;
   message: string;
   kind: "success" | "error" | "info" | "warn";
+  action?: ToastAction;
+}
+
+interface ToastAction {
+  label: string;
+  run: () => void;
 }
 
 type ModalState =
@@ -209,6 +218,7 @@ export default function App() {
   const [dialogModal, setDialogModal] = useState<PendingDialogModal | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const remoteStateRef = useRef(new RemoteState());
   const overlaySeqRef = useRef(0);
   const opSeqRef = useRef(0);
   const diffReqIdRef = useRef(0);
@@ -345,20 +355,35 @@ export default function App() {
   const theme = config?.settings.theme ?? "system";
   const dict = useMemo(() => getDict(lang), [lang]);
 
-  const notify = useCallback((message: string, kind: Toast["kind"] = "info") => {
-    const id = crypto.randomUUID();
-    setToasts((prev) => [...prev.slice(-4), { id, message, kind }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3600);
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const notify = useCallback(
+    (message: string, kind: Toast["kind"] = "info", action?: ToastAction) => {
+      const id = crypto.randomUUID();
+      setToasts((prev) => [
+        ...prev.filter((t) => t.kind !== "error" || t.message !== message).slice(-4),
+        { id, message, kind, action },
+      ]);
+      // Problems stay until the user has read them.
+      const sticky = kind === "error" || (kind === "warn" && action);
+      if (!sticky) setTimeout(() => dismissToast(id), action ? 12000 : kind === "warn" ? 8000 : 3600);
+    },
+    [dismissToast]
+  );
+
   const notifyForWc = useCallback(
-    (wcPath: string | null | undefined, message: string, kind: Toast["kind"] = "info") => {
+    (
+      wcPath: string | null | undefined,
+      message: string,
+      kind: Toast["kind"] = "info",
+      action?: ToastAction
+    ) => {
       if (wcPath && activeWcPathRef.current !== wcPath) {
-        notify(`[${getWcDisplayName(wcPath)}] ${message}`, kind);
+        notify(`[${getWcDisplayName(wcPath)}] ${message}`, kind, action);
       } else {
-        notify(message, kind);
+        notify(message, kind, action);
       }
     },
     [getWcDisplayName, notify]
@@ -410,9 +435,13 @@ export default function App() {
         }
         return;
       }
-      notifyForWc(targetWcPath, formatErrorMessage(err), "error");
+      const message =
+        s?.kind === "AlreadyExists"
+          ? fmt(dict.toast.alreadyExists, { path: s.details.path })
+          : formatErrorMessage(err);
+      notifyForWc(targetWcPath, message, "error");
     },
-    [dict.toast.lockedMsg, dict.toast.tooOldMsg, notifyForWc]
+    [dict.toast.alreadyExists, dict.toast.lockedMsg, dict.toast.tooOldMsg, notifyForWc]
   );
 
   // Sync theme attribute on documentElement
@@ -582,7 +611,7 @@ export default function App() {
         let infoMs = 0;
         let statusMs = 0;
         try {
-          const [info, statuses] = await Promise.all([
+          const [info, fetched] = await Promise.all([
             (async () => {
               const t0 = performance.now();
               const res = await api.wcInfo(wcPath, null);
@@ -597,6 +626,7 @@ export default function App() {
             })(),
           ]);
           const totalMs = Math.round(performance.now() - tStart);
+          const statuses = remoteStateRef.current.apply(wcPath, info.revision, fetched, checkUpdates);
           wcCache.setWcData(wcPath, info, statuses, incAll);
           dropStaleMergeMessage(wcPath, statuses);
 
@@ -685,7 +715,8 @@ export default function App() {
               return res;
             })();
 
-            const [info, statuses] = await Promise.all([infoPromise, statusPromise]);
+            const [info, fetched] = await Promise.all([infoPromise, statusPromise]);
+            const statuses = remoteStateRef.current.apply(wcPath, info.revision, fetched, checkUpdates);
             const totalMs = Math.round(performance.now() - tStart);
 
             // Always persist fresh snapshot to cache for this wcPath
@@ -1107,6 +1138,106 @@ export default function App() {
     }
   };
 
+  const notifyUpdate = (wcPath: string, res: UpdateResult, switched: boolean) => {
+    const { message, kind } = describeUpdate(dict, res, switched);
+    const paths = res.changes.filter((c) => c.action === "conflicted").map((c) => c.path);
+    notifyForWc(
+      wcPath,
+      message,
+      kind,
+      paths.length > 0
+        ? {
+            label: dict.toast.resolveConflicts,
+            run: () => {
+              setActiveRepoUrl(null);
+              setActiveWcPath(wcPath);
+              setActiveTab("status");
+              setModal({ type: "conflictResolver", paths });
+            },
+          }
+        : undefined
+    );
+  };
+
+  const handleUndoRevert = async (wcPath: string, shelfId: string) => {
+    try {
+      await runTrackedOp(
+        { kind: "undo-revert", label: dict.loading.applyingShelf, wcPath, blocking: true },
+        async () => {
+          const res = await api.shelfPop(shelfId);
+          const { message, kind } = describeShelfApply(dict, res);
+          notifyForWc(wcPath, kind === "success" ? dict.toast.revertUndone : message, kind);
+          await refreshWc(wcPath, false, includeAllFiles, { reason: "write" });
+        }
+      );
+    } catch (err) {
+      handleError(err, wcPath);
+    }
+  };
+
+  const handleRevert = async (wcPath: string, paths: string[], backup = true) => {
+    try {
+      await runTrackedOp(
+        { kind: "revert", label: dict.loading.reverting, wcPath, blocking: true },
+        async () => {
+          const saved = await api.revert(wcPath, paths, true, backup);
+          notifyForWc(
+            wcPath,
+            dict.toast.reverted,
+            "success",
+            saved
+              ? { label: dict.toast.undo, run: () => void handleUndoRevert(wcPath, saved.id) }
+              : undefined
+          );
+          await refreshWc(wcPath, false, includeAllFiles, { reason: "write" });
+        }
+      );
+    } catch (err) {
+      const kind = parseStructuredError(err)?.kind;
+      if (!backup || kind === "Cancelled" || kind === "WorkingCopyLocked" || kind === "WorkingCopyTooOld") {
+        handleError(err, wcPath);
+        return;
+      }
+      const ok = await confirmDialog({
+        title: dict.status.ctxRevert,
+        message: fmt(dict.status.confirmRevertNoBackup, { error: formatErrorMessage(err) }),
+        confirmLabel: dict.common.confirm,
+        danger: true,
+      });
+      if (ok) await handleRevert(wcPath, paths, false);
+    }
+  };
+
+  const handleShelve = async (wcPath: string, paths: string[]) => {
+    const answer = await promptDialog({
+      title: dict.status.ctxShelve,
+      message: fmt(dict.shelves.shelveSelected, { count: paths.length }),
+      fields: [{ key: "name", label: dict.shelves.nameLabel }],
+      confirmLabel: dict.shelves.shelveBtn,
+    });
+    if (!answer) return;
+    try {
+      await runTrackedOp(
+        { kind: "shelve", label: dict.loading.shelving, wcPath, blocking: true },
+        async () => {
+          const name = answer.name?.trim() || `Shelf ${new Date().toLocaleTimeString()}`;
+          await api.shelfCreate(wcPath, paths, name, "", true);
+          notifyForWc(wcPath, dict.toast.shelved, "success", {
+            label: dict.common.open,
+            run: () => {
+              setActiveRepoUrl(null);
+              setActiveWcPath(wcPath);
+              setActiveTab("shelves");
+            },
+          });
+          await refreshWc(wcPath, false, includeAllFiles, { reason: "write" });
+        }
+      );
+    } catch (err) {
+      handleError(err, wcPath);
+    }
+  };
+
   const handleUpdate = async (revision?: string) => {
     const targetWcPath = activeWcPath;
     if (!targetWcPath) return;
@@ -1121,8 +1252,9 @@ export default function App() {
           taskId,
         },
         async () => {
-          await api.update(targetWcPath, [], revision ?? null, null, false, null, taskId);
-          notifyForWc(targetWcPath, dict.toast.updated, "success");
+          const res = await api.update(targetWcPath, [], revision ?? null, null, false, null, taskId);
+          remoteStateRef.current.clear(targetWcPath);
+          notifyUpdate(targetWcPath, res, false);
           await refreshWc(targetWcPath, false, includeAllFiles, { reason: "write" });
         }
       );
@@ -1274,8 +1406,9 @@ export default function App() {
           taskId,
         },
         async () => {
-          await api.switchUrl(targetWcPath, url, revision, ignoreAncestry, null, taskId);
-          notifyForWc(targetWcPath, dict.toast.switched, "success");
+          const res = await api.switchUrl(targetWcPath, url, revision, ignoreAncestry, null, taskId);
+          remoteStateRef.current.clear(targetWcPath);
+          notifyUpdate(targetWcPath, res, true);
           await refreshWc(targetWcPath, false, includeAllFiles, { reason: "write" });
         }
       );
@@ -1655,6 +1788,13 @@ export default function App() {
           se.treeConflicted
       )
       .map((se) => se.relPath);
+    const shelvableTargets = targetEntries
+      .filter(
+        (se) =>
+          isTrackedCommitableStatus(se.itemStatus, se.propsStatus) &&
+          !conflictedTargets.includes(se.relPath)
+      )
+      .map((se) => se.relPath);
     const unversionedTargets = targetEntries
       .filter((se) => se.itemStatus === "unversioned")
       .map((se) => se.relPath);
@@ -1833,20 +1973,18 @@ export default function App() {
                   confirmLabel: dict.common.confirm,
                   danger: true,
                 });
-                if (!ok) return;
-                try {
-                  await runTrackedOp(
-                    { kind: "revert", label: dict.loading.reverting, wcPath, blocking: true },
-                    async () => {
-                      await api.revert(wcPath, revertableTargets, true);
-                      notifyForWc(wcPath, dict.toast.reverted, "success");
-                      await refreshWc(wcPath, false, includeAllFiles, { reason: "write" });
-                    }
-                  );
-                } catch (err) {
-                  handleError(err, wcPath);
-                }
+                if (ok) await handleRevert(wcPath, revertableTargets);
               },
+            },
+          ]
+        : []),
+      ...(shelvableTargets.length > 0
+        ? [
+            {
+              id: "shelve",
+              label: dict.status.ctxShelve,
+              icon: <Archive size={13} />,
+              onClick: () => void handleShelve(wcPath, shelvableTargets),
             },
           ]
         : []),
@@ -3431,6 +3569,7 @@ export default function App() {
           liveDetail={latestActivityLine}
           onCleanup={handleCleanup}
           onUpgrade={handleUpgrade}
+          onError={handleError}
           onClose={() => setModal(null)}
         />
       )}
@@ -3667,7 +3806,36 @@ export default function App() {
             ) : (
               <Info size={15} color="var(--accent)" style={{ flexShrink: 0, marginTop: 1 }} />
             )}
-            <span style={{ wordBreak: "break-word" }}>{t.message}</span>
+            <span className="toast-message">{t.message}</span>
+            {t.action && (
+              <button
+                className="btn sm"
+                onClick={() => {
+                  dismissToast(t.id);
+                  t.action?.run();
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
+            {t.kind === "error" && (
+              <button
+                className="mini-icon-btn"
+                title={dict.common.copy}
+                aria-label={dict.common.copy}
+                onClick={() => void copyText(t.message)}
+              >
+                <Copy size={13} />
+              </button>
+            )}
+            <button
+              className="mini-icon-btn"
+              title={dict.common.close}
+              aria-label={dict.common.close}
+              onClick={() => dismissToast(t.id)}
+            >
+              <X size={13} />
+            </button>
           </div>
         ))}
       </div>

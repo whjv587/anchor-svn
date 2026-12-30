@@ -4,6 +4,7 @@ import type { I18nDict } from "../i18n/zh";
 import type { DiffResult, ShelfItem } from "../types/svn";
 import { fmt } from "../i18n";
 import { formatShortDate } from "../lib/format";
+import { describeShelfApply } from "../lib/results";
 import { api } from "../lib/tauri";
 import { confirmDialog } from "../lib/dialog";
 import { DiffViewer } from "./DiffViewer";
@@ -76,7 +77,7 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
     const shelfName = name.trim() || `Shelf ${new Date().toLocaleTimeString()}`;
     setBusyAction("create");
     try {
-      const created = await api.shelfCreate(wcPath, shelfName, message.trim(), revertAfter);
+      const created = await api.shelfCreate(wcPath, [], shelfName, message.trim(), revertAfter);
       setName("");
       setMessage("");
       setShowForm(false);
@@ -95,8 +96,8 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
     if (busyAction) return;
     setBusyAction(`apply:${item.id}`);
     try {
-      await api.shelfApply(item.id);
-      onNotify(dict.toast.shelfApplied, "success");
+      const { message, kind } = describeShelfApply(dict, await api.shelfApply(item.id));
+      onNotify(message, kind);
       onChanged();
     } catch (err) {
       onError(err);
@@ -109,10 +110,8 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
     if (busyAction) return;
     setBusyAction(`pop:${item.id}`);
     try {
-      await api.shelfPop(item.id);
-      onNotify(dict.toast.shelfApplied, "success");
-      setSelected(null);
-      setDiff(null);
+      const { message, kind } = describeShelfApply(dict, await api.shelfPop(item.id));
+      onNotify(message, kind);
       await load();
       onChanged();
     } catch (err) {
@@ -126,7 +125,7 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
     if (busyAction) return;
     const ok = await confirmDialog({
       title: dict.shelves.dropBtn,
-      message: fmt(dict.shelves.confirmDrop, { name: item.name }),
+      message: fmt(dict.shelves.confirmDrop, { name: item.auto ? dict.shelves.autoBackup : item.name }),
       confirmLabel: dict.common.delete,
       danger: true,
     });
@@ -204,7 +203,7 @@ export function ShelvesView({ dict, wcPath, onChanged, onNotify, onError }: Shel
                 onClick={() => void selectShelf(s)}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                  <strong style={{ fontSize: 12.8 }}>{s.name}</strong>
+                  <strong style={{ fontSize: 12.8 }}>{s.auto ? dict.shelves.autoBackup : s.name}</strong>
                   <span className="mono" style={{ fontSize: 11 }}>
                     <span style={{ color: "var(--status-added)" }}>+{s.lineAdditions}</span>{" "}
                     <span style={{ color: "var(--status-deleted)" }}>-{s.lineDeletions}</span>

@@ -275,6 +275,15 @@ export interface ShelfItem {
   patchPath: string;
   lineAdditions: number;
   lineDeletions: number;
+  /** Missing for shelves that only hold a patch (made before v0.5.3) */
+  snapshotDir?: string | null;
+  /** Backup made by the app before a revert */
+  auto?: boolean;
+}
+
+export interface ShelfApplyResult {
+  applied: string[];
+  conflicts: { path: string; reason: "changed" | "exists" | "property" | "failed" }[];
 }
 
 export interface CheckoutOptions {
@@ -436,6 +445,15 @@ export interface CommandOutputResult {
   lines: string[];
 }
 
+export interface UpdateResult {
+  stdout: string;
+  stderr: string;
+  changes: MergeChange[];
+  conflicts: number;
+  skipped: number;
+  revision?: number | null;
+}
+
 export interface UpgradeResult {
   stdout: string;
   stderr: string;
@@ -461,6 +479,7 @@ export type StructuredSvnError =
   | { kind: "WorkingCopyLocked"; details: { path?: string | null; message: string } }
   | { kind: "WorkingCopyTooOld"; details: { message: string } }
   | { kind: "Conflict"; details: { message: string } }
+  | { kind: "AlreadyExists"; details: { path: string } }
   | { kind: "Cancelled" }
   | { kind: "CommandFailed"; details: { code?: number | null; stderr: string; command: string } }
   | { kind: "ParseError"; details: { message: string } }

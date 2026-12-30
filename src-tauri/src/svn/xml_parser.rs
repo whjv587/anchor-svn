@@ -205,6 +205,8 @@ pub fn parse_status_xml_with_root(
                     copied: false,
                     changelist: current_changelist.clone(),
                     is_dir,
+                    moved_from: None,
+                    moved_to: None,
                 };
                 if is_empty {
                     entries.push(entry);
@@ -224,6 +226,11 @@ pub fn parse_status_xml_with_root(
                     entry.tree_conflicted = attr_bool(e, b"tree-conflicted");
                     entry.switched = attr_bool(e, b"switched");
                     entry.copied = attr_bool(e, b"copied");
+                    let rel = |name: &[u8]| {
+                        attr_str(e, name).map(|p| compute_rel_path(&p, wc_root, &canonical_root))
+                    };
+                    entry.moved_from = rel(b"moved-from");
+                    entry.moved_to = rel(b"moved-to");
                 }
                 if !is_empty {
                     *current_lock_scope = Some("wc");

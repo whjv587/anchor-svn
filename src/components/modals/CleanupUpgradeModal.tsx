@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Database, Sparkles, X } from "lucide-react
 import type { I18nDict } from "../../i18n/zh";
 import { fmt } from "../../i18n";
 import { confirmDialog } from "../../lib/dialog";
+import { api } from "../../lib/tauri";
 import type { CleanupOptions, SvnVersionInfo } from "../../types/svn";
 import { ModalProgressStrip, Spinner } from "../LoadingUI";
 
@@ -16,6 +17,7 @@ interface CleanupUpgradeModalProps {
   liveDetail?: string | null;
   onCleanup: (opts: CleanupOptions) => Promise<void>;
   onUpgrade: (compatibleVersion: string | null, enableNoPristine: boolean) => Promise<void>;
+  onError: (err: unknown) => void;
   onClose: () => void;
 }
 
@@ -36,6 +38,7 @@ export function CleanupUpgradeModal({
   liveDetail,
   onCleanup,
   onUpgrade,
+  onError,
   onClose,
 }: CleanupUpgradeModalProps) {
   const [tab, setTab] = useState<"cleanup" | "upgrade">(initialTab);
@@ -60,6 +63,31 @@ export function CleanupUpgradeModal({
   const handleCleanup = async () => {
     if (busy) return;
     setBusy(true);
+    if (removeUnversioned || removeIgnored) {
+      try {
+        const doomed = await api.cleanupPreview(wcPath, removeUnversioned, removeIgnored);
+        const t = dict.modals.cleanup;
+        const shown = doomed.slice(0, 10).map((p) => `• ${p}`);
+        if (doomed.length > shown.length) shown.push("…");
+        const note = includeExternals ? `\n\n${t.confirmDeleteExternals}` : "";
+        const ok =
+          (doomed.length === 0 && !includeExternals) ||
+          (await confirmDialog({
+            title: t.confirmDeleteTitle,
+            message: `${fmt(t.confirmDeleteMsg, { count: doomed.length })}\n\n${shown.join("\n")}${note}`,
+            confirmLabel: dict.common.delete,
+            danger: true,
+          }));
+        if (!ok) {
+          setBusy(false);
+          return;
+        }
+      } catch (err) {
+        onError(err);
+        setBusy(false);
+        return;
+      }
+    }
     try {
       await onCleanup({
         wcPath,

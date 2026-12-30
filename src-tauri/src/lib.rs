@@ -147,6 +147,7 @@ pub fn run() {
             commands::svn_merge_preflight,
             commands::svn_mergeinfo,
             commands::svn_cleanup,
+            commands::svn_cleanup_preview,
             commands::svn_upgrade,
             commands::svn_export,
             commands::svn_create_patch,

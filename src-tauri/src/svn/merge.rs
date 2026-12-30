@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::error::SvnError;
-use crate::svn::models::{MergeChange, MergeInfoRev, MergeOptions};
+use crate::svn::models::{MergeChange, MergeInfoRev, MergeOptions, UpdateResult};
 
 const HEAD: u64 = u64::MAX;
 
@@ -368,6 +368,26 @@ pub fn parse_merge_output(stdout: &str, wc_path: &str) -> Vec<MergeChange> {
         );
     }
     changes
+}
+
+/// Summarizes `svn update` / `svn switch`, which exit with 0 even when files conflict.
+pub fn parse_update_output(stdout: String, stderr: String, wc_path: &str) -> UpdateResult {
+    let changes = parse_merge_output(&stdout, wc_path);
+    let revision = stdout.lines().rev().find_map(|line| {
+        let line = line.trim();
+        ["Updated to revision ", "At revision "]
+            .iter()
+            .find_map(|prefix| line.strip_prefix(prefix)?.trim_end_matches('.').parse().ok())
+    });
+    let count = |action: &str| changes.iter().filter(|c| c.action == action).count();
+    UpdateResult {
+        conflicts: count("conflicted"),
+        skipped: count("skipped"),
+        revision,
+        changes,
+        stdout,
+        stderr,
+    }
 }
 
 fn record(changes: &mut Vec<MergeChange>, next: MergeChange) {

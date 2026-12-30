@@ -30,6 +30,9 @@ pub enum SvnError {
     #[error("Conflict detected: {message}")]
     Conflict { message: String },
 
+    #[error("Already exists: {path}")]
+    AlreadyExists { path: String },
+
     #[error("Operation cancelled")]
     Cancelled,
 

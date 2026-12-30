@@ -269,6 +269,13 @@ impl ConfigStore {
         self.save()
     }
 
+    /// Automatic backups of a working copy beyond the latest few.
+    pub fn expired_auto_shelves(&self, wc_path: &str) -> Vec<ShelfItem> {
+        const KEPT: usize = 5;
+        let auto = self.data.shelves.iter().filter(|s| s.auto && s.wc_path == wc_path);
+        auto.skip(KEPT).cloned().collect()
+    }
+
     pub fn remove_shelf(&mut self, id: &str) -> Result<Option<ShelfItem>, SvnError> {
         let idx = self.data.shelves.iter().position(|s| s.id == id);
         let removed = idx.map(|i| self.data.shelves.remove(i));

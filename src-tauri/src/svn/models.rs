@@ -84,6 +84,9 @@ pub struct StatusEntry {
     pub copied: bool,
     pub changelist: Option<String>,
     pub is_dir: bool,
+    /// Counterpart of an `svn move`, relative to the working copy root
+    pub moved_from: Option<String>,
+    pub moved_to: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -311,6 +314,28 @@ pub struct ShelfItem {
     pub patch_path: String,
     pub line_additions: usize,
     pub line_deletions: usize,
+    /// Folder with full file contents; shelves made before v0.5.3 only have a patch
+    #[serde(default)]
+    pub snapshot_dir: Option<String>,
+    /// Made by the app before a revert; only the latest few are kept
+    #[serde(default)]
+    pub auto: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShelfConflict {
+    pub path: String,
+    /// "changed" | "exists" | "property" | "failed"
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShelfApplyResult {
+    pub applied: Vec<String>,
+    /// Items left untouched because applying them would overwrite something
+    pub conflicts: Vec<ShelfConflict>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -527,6 +552,17 @@ pub struct CommandOutputResult {
     pub stdout: String,
     pub stderr: String,
     pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateResult {
+    pub stdout: String,
+    pub stderr: String,
+    pub changes: Vec<MergeChange>,
+    pub conflicts: usize,
+    pub skipped: usize,
+    pub revision: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

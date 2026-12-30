@@ -153,6 +153,7 @@ export function joinPath(base: string, rel: string): string {
 
 export function isModifiedLike(itemStatus: string, propsStatus: string, treeConflicted: boolean): boolean {
   if (treeConflicted) return true;
+  if (itemStatus === "external") return false;
   if (itemStatus !== "normal" && itemStatus !== "none" && itemStatus !== "ignored") return true;
   if (propsStatus !== "none" && propsStatus !== "normal") return true;
   return false;

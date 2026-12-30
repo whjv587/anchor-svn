@@ -8,13 +8,15 @@ use crate::diff_engine::{count_diff_stats, parse_unified_diff};
 use crate::error::SvnError;
 use crate::state::AppState;
 use crate::svn::discovery::{discover_svn_binary, list_detected_svn_binaries, probe_svn_version};
+use crate::svn::client::SvnClient;
 use crate::svn::models::{
     AppConfig, AppSettings, AuthOptions, BlameLine, BookmarkGroup, CheckoutOptions, CleanupOptions,
     CommandOutputResult, CompareRevisionResult, ConflictFileInspection, DiffResult,
     DiffSummaryResult, ImageDiffData, LogEntry, MergeInfoResult, MergeOptions, MergePreflight,
-    MergeResult, PropertyItem, RepoBookmark, RepoEntry, ShelfItem, StatusEntry, SvnVersionInfo,
-    UpgradeResult, WcDiskStats, WcInfo, WorkingCopyBookmark,
+    MergeResult, PropertyItem, RepoBookmark, RepoEntry, ShelfApplyResult, ShelfItem, StatusEntry,
+    SvnVersionInfo, UpdateResult, UpgradeResult, WcDiskStats, WcInfo, WorkingCopyBookmark,
 };
+use crate::svn::shelf::{parse_patch_output, Snapshot, SnapshotOptions};
 
 #[tauri::command]
 pub fn get_platform() -> String {
@@ -303,7 +305,7 @@ pub async fn svn_update(
     ignore_externals: bool,
     auth: Option<AuthOptions>,
     task_id: Option<String>,
-) -> Result<CommandOutputResult, SvnError> {
+) -> Result<UpdateResult, SvnError> {
     let client = state.client(&app)?;
     client
         .update(
@@ -349,6 +351,7 @@ pub async fn svn_commit(
     Ok(res)
 }
 
+/// Reverts and returns the shelf holding the discarded changes, so the user can undo it.
 #[tauri::command]
 pub async fn svn_revert(
     app: AppHandle,
@@ -356,10 +359,19 @@ pub async fn svn_revert(
     wc_path: String,
     paths: Vec<String>,
     recursive: bool,
+    backup: bool,
     auth: Option<AuthOptions>,
-) -> Result<CommandOutputResult, SvnError> {
+) -> Result<Option<ShelfItem>, SvnError> {
     let client = state.client(&app)?;
-    client.revert(&wc_path, &paths, recursive, auth.as_ref()).await
+    let saved = if backup {
+        let options = SnapshotOptions { recursive, keep_conflicted: true };
+        let info = ShelfInfo { auto: true, ..Default::default() };
+        save_shelf(&state, &client, &wc_path, &paths, options, info, auth.as_ref()).await?
+    } else {
+        None
+    };
+    client.revert(&wc_path, &paths, recursive, auth.as_ref()).await?;
+    Ok(saved.map(|(item, _)| item))
 }
 
 #[tauri::command]
@@ -760,7 +772,7 @@ pub async fn svn_switch(
     ignore_ancestry: bool,
     auth: Option<AuthOptions>,
     task_id: Option<String>,
-) -> Result<CommandOutputResult, SvnError> {
+) -> Result<UpdateResult, SvnError> {
     let client = state.client(&app)?;
     client
         .switch(
@@ -821,6 +833,17 @@ pub async fn svn_mergeinfo(
 ) -> Result<MergeInfoResult, SvnError> {
     let client = state.client(&app)?;
     client.mergeinfo(&source_url, &wc_path, auth.as_ref()).await
+}
+
+#[tauri::command]
+pub async fn svn_cleanup_preview(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    wc_path: String,
+    unversioned: bool,
+    ignored: bool,
+) -> Result<Vec<String>, SvnError> {
+    state.client(&app)?.cleanup_preview(&wc_path, unversioned, ignored).await
 }
 
 #[tauri::command]
@@ -968,56 +991,101 @@ pub fn shelf_list(state: State<'_, AppState>, wc_path: Option<String>) -> Vec<Sh
     }
 }
 
+#[derive(Default)]
+struct ShelfInfo {
+    name: String,
+    message: String,
+    auto: bool,
+}
+
+/// Saves local changes as a shelf without touching the working copy. `None` if there are none.
+async fn save_shelf(
+    state: &State<'_, AppState>,
+    client: &SvnClient,
+    wc_path: &str,
+    paths: &[String],
+    options: SnapshotOptions,
+    info: ShelfInfo,
+    auth: Option<&AuthOptions>,
+) -> Result<Option<(ShelfItem, Snapshot)>, SvnError> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let shelves_dir = {
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.shelves_dir().to_path_buf()
+    };
+    let dir = shelves_dir.join(&id);
+    let patch_path = shelves_dir.join(format!("{id}.patch"));
+
+    let saved: Result<Option<(ShelfItem, Snapshot)>, SvnError> = async {
+        let snapshot = client.save_snapshot(wc_path, paths, &dir, options, auth).await?;
+        if snapshot.is_empty() {
+            return Ok(None);
+        }
+        let patch = client.snapshot_diff(wc_path, &snapshot, auth).await?;
+        std::fs::write(&patch_path, &patch)?;
+        let (line_additions, line_deletions) = count_diff_stats(&patch);
+        let item = ShelfItem {
+            id,
+            name: info.name,
+            wc_path: wc_path.to_string(),
+            created_at: Utc::now().to_rfc3339(),
+            message: info.message,
+            files: snapshot.paths(),
+            patch_path: patch_path.to_string_lossy().to_string(),
+            line_additions,
+            line_deletions,
+            snapshot_dir: Some(dir.to_string_lossy().to_string()),
+            auto: info.auto,
+        };
+        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.add_shelf(item.clone())?;
+        if item.auto {
+            for old in cfg.expired_auto_shelves(wc_path) {
+                remove_shelf_files(&old);
+                cfg.remove_shelf(&old.id)?;
+            }
+        }
+        Ok(Some((item, snapshot)))
+    }
+    .await;
+
+    if !matches!(saved, Ok(Some(_))) {
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&patch_path);
+    }
+    saved
+}
+
+fn remove_shelf_files(item: &ShelfItem) {
+    let _ = std::fs::remove_file(&item.patch_path);
+    if let Some(dir) = &item.snapshot_dir {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 #[tauri::command]
 pub async fn shelf_create(
     app: AppHandle,
     state: State<'_, AppState>,
     wc_path: String,
+    paths: Vec<String>,
     name: String,
     message: String,
     revert_after: bool,
     auth: Option<AuthOptions>,
 ) -> Result<ShelfItem, SvnError> {
     let client = state.client(&app)?;
-    let patch_text = client.raw_diff_text(&wc_path, &[], auth.as_ref()).await?;
-    if patch_text.trim().is_empty() {
-        return Err(SvnError::CommandFailed {
-            code: None,
-            stderr: "No local diff changes to shelve".to_string(),
-            command: "shelf_create".to_string(),
-        });
-    }
-
-    let parsed = parse_unified_diff(&patch_text);
-    let files: Vec<String> = parsed.files.iter().map(|f| f.path.clone()).collect();
-    let (line_additions, line_deletions) = count_diff_stats(&patch_text);
-
-    let id = uuid::Uuid::new_v4().to_string();
-    let patch_path = {
-        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-        std::fs::create_dir_all(cfg.shelves_dir())?;
-        cfg.shelves_dir().join(format!("{}.patch", id))
-    };
-    std::fs::write(&patch_path, &patch_text)?;
-
-    let item = ShelfItem {
-        id,
-        name,
-        wc_path: wc_path.clone(),
-        created_at: Utc::now().to_rfc3339(),
-        message,
-        files,
-        patch_path: patch_path.to_string_lossy().to_string(),
-        line_additions,
-        line_deletions,
-    };
-
+    let options = SnapshotOptions::default();
+    let info = ShelfInfo { name, message, auto: false };
+    let (item, snapshot) =
+        save_shelf(&state, &client, &wc_path, &paths, options, info, auth.as_ref())
+            .await?
+            .ok_or_else(|| SvnError::Io {
+                message: "No local changes to shelve".to_string(),
+            })?;
     if revert_after {
-        let _ = client.revert(&wc_path, &[], true, auth.as_ref()).await?;
+        client.revert_snapshot(&wc_path, &snapshot, auth.as_ref()).await?;
     }
-
-    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-    cfg.add_shelf(item.clone())?;
     Ok(item)
 }
 
@@ -1040,26 +1108,36 @@ pub async fn shelf_apply(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
-) -> Result<CommandOutputResult, SvnError> {
-    let (wc_path, patch_path) = {
+    auth: Option<AuthOptions>,
+) -> Result<ShelfApplyResult, SvnError> {
+    let item = {
         let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-        let s = cfg.get_shelf(&id).ok_or_else(|| SvnError::Io {
+        cfg.get_shelf(&id).cloned().ok_or_else(|| SvnError::Io {
             message: "Shelf not found".to_string(),
-        })?;
-        (s.wc_path.clone(), s.patch_path.clone())
+        })?
     };
     let client = state.client(&app)?;
-    client.apply_patch(&wc_path, &patch_path, false).await
+    match &item.snapshot_dir {
+        Some(dir) => client.apply_snapshot(&item.wc_path, Path::new(dir), auth.as_ref()).await,
+        None => {
+            let out = client.apply_patch(&item.wc_path, &item.patch_path, false).await?;
+            Ok(parse_patch_output(&out.stdout))
+        }
+    }
 }
 
+/// Applies a shelf and drops it, unless some of its changes could not be applied.
 #[tauri::command]
 pub async fn shelf_pop(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
-) -> Result<CommandOutputResult, SvnError> {
-    let res = shelf_apply(app, state.clone(), id.clone()).await?;
-    let _ = shelf_drop(state, id);
+    auth: Option<AuthOptions>,
+) -> Result<ShelfApplyResult, SvnError> {
+    let res = shelf_apply(app, state.clone(), id.clone(), auth).await?;
+    if res.conflicts.is_empty() && !res.applied.is_empty() {
+        shelf_drop(state, id)?;
+    }
     Ok(res)
 }
 
@@ -1067,7 +1145,7 @@ pub async fn shelf_pop(
 pub fn shelf_drop(state: State<'_, AppState>, id: String) -> Result<(), SvnError> {
     let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(item) = cfg.remove_shelf(&id)? {
-        let _ = std::fs::remove_file(item.patch_path);
+        remove_shelf_files(&item);
     }
     Ok(())
 }

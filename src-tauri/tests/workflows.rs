@@ -6,8 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use anchor_svn_lib::svn::client::SvnClient;
 use anchor_svn_lib::svn::discovery::discover_svn_binary;
-use anchor_svn_lib::svn::models::CheckoutOptions;
+use anchor_svn_lib::error::SvnError;
+use anchor_svn_lib::svn::models::{CheckoutOptions, ShelfApplyResult};
 use anchor_svn_lib::svn::runner::SvnRunner;
+use anchor_svn_lib::svn::shelf::SnapshotOptions;
 use tempfile::TempDir;
 
 struct Fixture {
@@ -95,6 +97,30 @@ impl Fixture {
             .unwrap();
     }
 
+    /// Shelves `paths` (everything when empty) and reverts them.
+    async fn shelve(&self, name: &str, paths: &[&str]) -> PathBuf {
+        let (wc, dir) = (s(&self.wc), self.tmp.path().join(name));
+        let options = SnapshotOptions::default();
+        let snap = self.client.save_snapshot(&wc, &v(paths), &dir, options, None).await.unwrap();
+        self.client.revert_snapshot(&wc, &snap, None).await.unwrap();
+        dir
+    }
+
+    async fn apply(&self, dir: &Path) -> ShelfApplyResult {
+        self.client.apply_snapshot(&s(&self.wc), dir, None).await.unwrap()
+    }
+
+    /// Commits a change from a second working copy.
+    async fn commit_elsewhere(&self, rel: &str, content: &str) {
+        let other = self.tmp.path().join("other");
+        if !other.exists() {
+            self.checkout(&other).await;
+        }
+        self.client.update(&s(&other), &[], None, None, false, None, None).await.unwrap();
+        std::fs::write(other.join(rel), content).unwrap();
+        self.commit(&other, "elsewhere").await;
+    }
+
     /// `path -> status`, e.g. `("a.txt", "modified")`
     async fn status(&self) -> Vec<(String, String)> {
         let mut items: Vec<_> = self
@@ -167,4 +193,193 @@ async fn handles_at_signs_in_file_and_folder_names() {
         .collect();
     assert_eq!(names, ["v1@2"]);
     c.remote_delete(&tag, "drop", None).await.unwrap();
+}
+
+fn failed(r: &ShelfApplyResult) -> Vec<(&str, &str)> {
+    r.conflicts.iter().map(|c| (c.path.as_str(), c.reason.as_str())).collect()
+}
+
+const BIN1: &[u8] = &[0x89, b'P', 0, 1, 2, 255];
+const BIN2: &[u8] = &[0x89, b'P', 0, 9, 9, 254, 0];
+
+#[tokio::test]
+async fn shelving_restores_every_kind_of_change() {
+    let f = Fixture::new().await;
+    let c = &f.client;
+    let wc = s(&f.wc);
+    f.write("text.txt", "a\nb\n");
+    f.write("img@2x.bin", BIN1);
+    f.write("gone.txt", "bye\n");
+    f.write("old.txt", "one\ntwo\n");
+    f.write("lib/x.txt", "x\n");
+    f.write("lib/y.txt", "y\n");
+    f.write("pkg/p.txt", "p\n");
+    f.write("pkg/q.txt", "q\n");
+    f.write("rep.txt", "before\n");
+    f.write("olddir/z.txt", "z\n");
+    f.add(&["text.txt", "img@2x.bin", "gone.txt", "old.txt", "lib", "pkg", "rep.txt", "olddir"]).await;
+    f.commit(&f.wc, "base").await;
+
+    f.write("text.txt", "a\nB\n");
+    f.write("img@2x.bin", BIN2);
+    c.propset(&s(&f.wc.join("text.txt")), "note", "多行\n值").await.unwrap();
+    c.propset(&wc, "svn:ignore", "*.log\n").await.unwrap();
+    c.delete(&wc, &v(&["gone.txt", "olddir"]), false, false).await.unwrap();
+    c.move_path(&wc, "old.txt", "new.txt").await.unwrap();
+    f.write("new.txt", "one\ntwo\nthree\n");
+    f.write("fresh/deep/新文件.txt", "hi\n");
+    f.write("fresh/deep/blob.bin", BIN2);
+    f.add(&["fresh"]).await;
+    c.copy_path(&s(&f.wc.join("lib")), &s(&f.wc.join("lib2")), "", None, false, None).await.unwrap();
+    f.write("lib2/x.txt", "x2\n");
+    c.move_path(&wc, "pkg", "pkg2").await.unwrap();
+    f.write("pkg2/p.txt", "p2\n");
+    c.delete(&wc, &v(&["rep.txt"]), false, false).await.unwrap();
+    f.write("rep.txt", "after\n");
+    f.add(&["rep.txt"]).await;
+    f.write("untracked.txt", "mine\n");
+    let before = f.status().await;
+
+    let dir = f.shelve("s1", &[]).await;
+    assert_eq!(f.status().await, st(&[("untracked.txt", "unversioned")]));
+    assert_eq!(f.read("img@2x.bin"), BIN1);
+
+    let r = f.apply(&dir).await;
+    assert_eq!(failed(&r), []);
+    assert_eq!(f.status().await, before);
+    assert_eq!(f.read("text.txt"), b"a\nB\n");
+    assert_eq!(f.read("img@2x.bin"), BIN2);
+    assert_eq!(f.read("new.txt"), b"one\ntwo\nthree\n");
+    assert_eq!(f.read("fresh/deep/blob.bin"), BIN2);
+    assert_eq!(f.read("lib2/x.txt"), b"x2\n");
+    assert_eq!(f.read("lib2/y.txt"), b"y\n");
+    assert_eq!(f.read("pkg2/p.txt"), b"p2\n");
+    assert_eq!(f.read("pkg2/q.txt"), b"q\n");
+    assert_eq!(f.read("rep.txt"), b"after\n");
+    let props = c.proplist(&s(&f.wc.join("text.txt")), false, None).await.unwrap();
+    assert_eq!(props[0].value, "多行\n值");
+
+    // Applying twice changes nothing.
+    assert_eq!(failed(&f.apply(&dir).await), []);
+    assert_eq!(f.status().await, before);
+
+    // The same snapshot undoes a plain revert, which leaves added files behind.
+    c.revert(&wc, &[], true, None).await.unwrap();
+    assert_eq!(failed(&f.apply(&dir).await), []);
+    assert_eq!(f.status().await, before);
+    f.commit(&f.wc, "all").await;
+    let log = c.log(&s(&f.wc.join("new.txt")), 10, None, None, false, false, None, None).await.unwrap();
+    assert_eq!(log.len(), 2, "history follows the move");
+}
+
+#[tokio::test]
+async fn shelving_a_selection_leaves_the_rest_alone() {
+    let f = Fixture::new().await;
+    f.write("a.txt", "a\n");
+    f.write("b.txt", "b\n");
+    f.add(&["a.txt", "b.txt"]).await;
+    f.commit(&f.wc, "base").await;
+    f.write("a.txt", "a2\n");
+    f.write("b.txt", "b2\n");
+    f.write("new/c.txt", "c\n");
+    f.add(&["new"]).await;
+
+    let dir = f.shelve("s1", &["a.txt", "new/c.txt"]).await;
+    assert_eq!(f.status().await, st(&[("b.txt", "modified")]));
+    assert!(!f.wc.join("new").exists());
+    assert_eq!(f.apply(&dir).await.applied, ["a.txt", "new", "new/c.txt"]);
+    assert_eq!(f.read("a.txt"), b"a2\n");
+
+    f.client.revert(&s(&f.wc), &v(&["a.txt", "new", "new/c.txt"]), true, None).await.unwrap();
+    assert_eq!(f.status().await, st(&[("b.txt", "modified"), ("new", "unversioned")]));
+}
+
+#[tokio::test]
+async fn applying_a_shelf_merges_or_reports_newer_changes() {
+    let f = Fixture::new().await;
+    let wc = s(&f.wc);
+    let lines = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+    for name in ["merge.txt", "clash.txt", "del.txt", "from.txt"] {
+        f.write(name, lines);
+    }
+    f.write("img.bin", BIN1);
+    f.add(&["merge.txt", "clash.txt", "del.txt", "from.txt", "img.bin"]).await;
+    f.commit(&f.wc, "base").await;
+
+    f.write("merge.txt", lines.replace('9', "mine"));
+    f.write("clash.txt", lines.replace('1', "mine"));
+    f.write("img.bin", BIN2);
+    f.write("add.txt", "mine\n");
+    f.add(&["add.txt"]).await;
+    f.client.delete(&wc, &v(&["del.txt"]), false, false).await.unwrap();
+    f.client.move_path(&wc, "from.txt", "to.txt").await.unwrap();
+    f.write("to.txt", lines.replace('9', "mine"));
+    let dir = f.shelve("s1", &[]).await;
+
+    for name in ["merge.txt", "clash.txt", "del.txt", "from.txt"] {
+        f.commit_elsewhere(name, &lines.replace('1', "theirs")).await;
+    }
+    f.client.update(&wc, &[], None, None, false, None, None).await.unwrap();
+    f.write("img.bin", b"\0other");
+    f.write("add.txt", "other\n");
+
+    let r = f.apply(&dir).await;
+    assert_eq!(
+        failed(&r),
+        [("add.txt", "exists"), ("clash.txt", "changed"), ("del.txt", "changed"), ("img.bin", "changed")]
+    );
+    let both = lines.replace('1', "theirs").replace('9', "mine");
+    assert_eq!(f.read("merge.txt"), both.as_bytes());
+    assert_eq!(f.read("to.txt"), both.as_bytes());
+    assert_eq!(f.read("clash.txt"), lines.replace('1', "theirs").as_bytes());
+    assert_eq!(f.read("img.bin"), b"\0other");
+    assert_eq!(f.read("add.txt"), b"other\n");
+}
+
+#[tokio::test]
+async fn update_and_switch_report_conflicts() {
+    let f = Fixture::new().await;
+    let wc = s(&f.wc);
+    f.write("a.txt", "1\n");
+    f.write("b.txt", "1\n");
+    f.add(&["a.txt", "b.txt"]).await;
+    f.commit(&f.wc, "base").await;
+    let branch = format!("{}/branches/b1", f.repo);
+    f.client.copy_path(&f.trunk_url, &branch, "branch", None, false, None).await.unwrap();
+    f.commit_elsewhere("a.txt", "theirs\n").await;
+    f.commit_elsewhere("b.txt", "theirs\n").await;
+    f.write("a.txt", "mine\n");
+
+    let r = f.client.update(&wc, &[], None, None, false, None, None).await.unwrap();
+    assert_eq!((r.changes.len(), r.conflicts, r.revision), (2, 1, Some(6)));
+    assert_eq!(r.changes.iter().find(|c| c.text_conflict).unwrap().path, "a.txt");
+
+    f.client.revert(&wc, &[], true, None).await.unwrap();
+    f.write("a.txt", "mine\n");
+    let r = f.client.switch(&wc, &branch, None, false, None, None).await.unwrap();
+    assert_eq!((r.changes.len(), r.conflicts), (2, 1));
+}
+
+#[tokio::test]
+async fn refuses_to_copy_onto_an_existing_branch() {
+    let f = Fixture::new().await;
+    let b1 = format!("{}/branches/b1", f.repo);
+    f.client.copy_path(&f.trunk_url, &b1, "b1", None, false, None).await.unwrap();
+    let again = f.client.copy_path(&f.trunk_url, &b1, "b1", None, false, None).await;
+    assert!(matches!(again, Err(SvnError::AlreadyExists { .. })));
+    assert!(f.client.list(&b1, None, None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn cleanup_preview_lists_what_would_be_deleted() {
+    let f = Fixture::new().await;
+    let wc = s(&f.wc);
+    f.write("keep.txt", "k\n");
+    f.add(&["keep.txt"]).await;
+    f.client.propset(&wc, "svn:ignore", "*.log\n").await.unwrap();
+    f.commit(&f.wc, "base").await;
+    f.write("new.txt", "n\n");
+    f.write("run.log", "l\n");
+    assert_eq!(f.client.cleanup_preview(&wc, true, false).await.unwrap(), ["new.txt"]);
+    assert_eq!(f.client.cleanup_preview(&wc, false, true).await.unwrap(), ["run.log"]);
 }

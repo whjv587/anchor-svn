@@ -21,7 +21,9 @@ import type {
   PropertyItem,
   RepoBookmark,
   RepoEntry,
+  ShelfApplyResult,
   ShelfItem,
+  UpdateResult,
   StatusEntry,
   StructuredSvnError,
   SvnVersionInfo,
@@ -297,7 +299,7 @@ export const api = {
     taskId?: string
   ) =>
     withAuthRetry(auth, (resolvedAuth) =>
-      invoke<CommandOutputResult>("svn_update", {
+      invoke<UpdateResult>("svn_update", {
         wcPath,
         paths,
         revision: revision ?? null,
@@ -329,9 +331,22 @@ export const api = {
       })
     ),
 
-  revert: (wcPath: string, paths: string[], recursive: boolean, auth?: AuthOptions | null) =>
+  /** Resolves to the shelf that can undo the revert, or null when there was nothing to save. */
+  revert: (
+    wcPath: string,
+    paths: string[],
+    recursive: boolean,
+    backup: boolean,
+    auth?: AuthOptions | null
+  ) =>
     withAuthRetry(auth, (resolvedAuth) =>
-      invoke<CommandOutputResult>("svn_revert", { wcPath, paths, recursive, auth: resolvedAuth })
+      invoke<ShelfItem | null>("svn_revert", {
+        wcPath,
+        paths,
+        recursive,
+        backup,
+        auth: resolvedAuth,
+      })
     ),
 
   add: (wcPath: string, paths: string[], force: boolean, parents: boolean) =>
@@ -575,7 +590,7 @@ export const api = {
     taskId?: string
   ) =>
     withAuthRetry(auth, (resolvedAuth) =>
-      invoke<CommandOutputResult>("svn_switch", {
+      invoke<UpdateResult>("svn_switch", {
         wcPath,
         url,
         revision: revision ?? null,
@@ -610,6 +625,9 @@ export const api = {
     withAuthRetry(auth, (resolvedAuth) =>
       invoke<MergeInfoResult>("svn_mergeinfo", { sourceUrl, wcPath, auth: resolvedAuth })
     ),
+
+  cleanupPreview: (wcPath: string, unversioned: boolean, ignored: boolean) =>
+    invoke<string[]>("svn_cleanup_preview", { wcPath, unversioned, ignored }),
 
   cleanup: (options: CleanupOptions) =>
     invoke<CommandOutputResult>("svn_cleanup", { options }),
@@ -692,6 +710,7 @@ export const api = {
     invoke<ShelfItem[]>("shelf_list", { wcPath: wcPath ?? null }),
   shelfCreate: (
     wcPath: string,
+    paths: string[],
     name: string,
     message: string,
     revertAfter: boolean,
@@ -700,6 +719,7 @@ export const api = {
     withAuthRetry(auth, (resolvedAuth) =>
       invoke<ShelfItem>("shelf_create", {
         wcPath,
+        paths,
         name,
         message,
         revertAfter,
@@ -707,8 +727,14 @@ export const api = {
       })
     ),
   shelfDiff: (id: string) => invoke<DiffResult>("shelf_diff", { id }),
-  shelfApply: (id: string) => invoke<CommandOutputResult>("shelf_apply", { id }),
-  shelfPop: (id: string) => invoke<CommandOutputResult>("shelf_pop", { id }),
+  shelfApply: (id: string, auth?: AuthOptions | null) =>
+    withAuthRetry(auth, (resolvedAuth) =>
+      invoke<ShelfApplyResult>("shelf_apply", { id, auth: resolvedAuth })
+    ),
+  shelfPop: (id: string, auth?: AuthOptions | null) =>
+    withAuthRetry(auth, (resolvedAuth) =>
+      invoke<ShelfApplyResult>("shelf_pop", { id, auth: resolvedAuth })
+    ),
   shelfDrop: (id: string) => invoke<void>("shelf_drop", { id }),
 
   createLocalRepo: (path: string) => invoke<string>("create_local_repo", { path }),
@@ -745,6 +771,8 @@ export function formatErrorMessage(err: unknown): string {
       return s.details.message || "Working copy format is too old";
     case "Conflict":
       return s.details.message || "Conflict detected";
+    case "AlreadyExists":
+      return `Already exists: ${s.details.path}`;
     case "Cancelled":
       return "Operation cancelled";
     case "CommandFailed":

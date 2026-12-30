@@ -12,11 +12,12 @@ use crate::diff_engine::{
 };
 use crate::error::SvnError;
 use crate::svn::discovery::{discover_svnadmin_sibling, probe_svn_version};
-use crate::svn::merge::{
+use crate::svn::merge::{parse_update_output, 
     build_merge_args, escape_local_path, new_url, parse_merge_output, parse_mergeinfo_revs,
     svn_target, with_peg,
 };
-use crate::svn::models::{
+use crate::svn::shelf::outermost;
+use crate::svn::models::{UpdateResult, 
     AuthOptions, BlameLine, CheckoutOptions, CleanupOptions, CommandOutputResult,
     CompareRevisionResult, ConflictFileInspection, DiffFile, DiffResult, DiffSummaryEntry,
     DiffSummaryResult, ImageDiffData, LogEntry, MergeInfoResult, MergeOptions, MergePreflight,
@@ -124,7 +125,7 @@ impl SvnClient {
         Ok(path)
     }
 
-    fn absolute_path(wc_path: &str, rel_or_abs: &str) -> String {
+    pub(crate) fn absolute_path(wc_path: &str, rel_or_abs: &str) -> String {
         let p = Path::new(rel_or_abs);
         if p.is_absolute() || rel_or_abs.contains("://") {
             rel_or_abs.to_string()
@@ -137,7 +138,7 @@ impl SvnClient {
     }
 
     /// Like [`absolute_path`](Self::absolute_path), escaped for use as an svn argument.
-    fn resolve_target_path(wc_path: &str, rel_or_abs: &str) -> String {
+    pub(crate) fn resolve_target_path(wc_path: &str, rel_or_abs: &str) -> String {
         svn_target(&Self::absolute_path(wc_path, rel_or_abs))
     }
 
@@ -335,7 +336,7 @@ impl SvnClient {
         ignore_externals: bool,
         auth: Option<&AuthOptions>,
         task_id: Option<String>,
-    ) -> Result<CommandOutputResult, SvnError> {
+    ) -> Result<UpdateResult, SvnError> {
         let mut args = vec!["update".to_string()];
         if let Some(rev) = revision {
             let r = rev.trim();
@@ -367,7 +368,7 @@ impl SvnClient {
             .runner
             .run_text(args, auth, Some(wc_path), task_id, true)
             .await?;
-        Ok(Self::to_output_result(stdout, stderr))
+        Ok(parse_update_output(stdout, stderr, wc_path))
     }
 
     pub async fn commit(
@@ -455,6 +456,7 @@ impl SvnClient {
             }
             root_stdout = stdout;
         }
+        let rest = if recursive { outermost(&rest) } else { rest };
         let paths = rest.as_slice();
 
         let mut args = vec!["revert".to_string()];
@@ -552,6 +554,10 @@ impl SvnClient {
         auth: Option<&AuthOptions>,
     ) -> Result<CommandOutputResult, SvnError> {
         let is_remote_dst = dst.contains("://");
+        // svn would silently create the copy inside the existing folder instead.
+        if is_remote_dst && self.info(dst.trim(), None, auth).await.is_ok() {
+            return Err(SvnError::AlreadyExists { path: dst.trim().to_string() });
+        }
         let mut msg_file: Option<PathBuf> = None;
         let mut args = vec!["copy".to_string()];
         if parents {
@@ -2074,7 +2080,7 @@ impl SvnClient {
         ignore_ancestry: bool,
         auth: Option<&AuthOptions>,
         task_id: Option<String>,
-    ) -> Result<CommandOutputResult, SvnError> {
+    ) -> Result<UpdateResult, SvnError> {
         let mut args = vec!["switch".to_string()];
         if let Some(rev) = revision {
             let r = rev.trim();
@@ -2093,7 +2099,7 @@ impl SvnClient {
             .runner
             .run_text(args, auth, Some(wc_path), task_id, true)
             .await?;
-        Ok(Self::to_output_result(stdout, stderr))
+        Ok(parse_update_output(stdout, stderr, wc_path))
     }
 
     pub async fn relocate(
@@ -2252,6 +2258,25 @@ impl SvnClient {
             eligible: parse_mergeinfo_revs(&eligible.0),
             merged: parse_mergeinfo_revs(&merged.0),
         })
+    }
+
+    /// Paths that `cleanup` would delete.
+    pub async fn cleanup_preview(
+        &self,
+        wc_path: &str,
+        unversioned: bool,
+        ignored: bool,
+    ) -> Result<Vec<String>, SvnError> {
+        let mut args = ["status", "--xml", "--no-ignore"].map(String::from).to_vec();
+        args.push(escape_local_path(wc_path));
+        let (xml, _) = self.runner.run_text(args, None, None, None, false).await?;
+        let doomed = |e: &StatusEntry| match e.item_status.as_str() {
+            "unversioned" => unversioned,
+            "ignored" => ignored,
+            _ => false,
+        };
+        let entries = parse_status_xml(&xml, Path::new(wc_path))?;
+        Ok(entries.into_iter().filter(doomed).map(|e| e.rel_path).collect())
     }
 
     pub async fn cleanup(&self, options: &CleanupOptions) -> Result<CommandOutputResult, SvnError> {
