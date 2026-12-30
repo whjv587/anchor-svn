@@ -13,7 +13,8 @@ use crate::diff_engine::{
 use crate::error::SvnError;
 use crate::svn::discovery::{discover_svnadmin_sibling, probe_svn_version};
 use crate::svn::merge::{
-    build_merge_args, parse_merge_output, parse_mergeinfo_revs, with_peg,
+    build_merge_args, escape_local_path, new_url, parse_merge_output, parse_mergeinfo_revs,
+    svn_target, with_peg,
 };
 use crate::svn::models::{
     AuthOptions, BlameLine, CheckoutOptions, CleanupOptions, CommandOutputResult,
@@ -123,7 +124,7 @@ impl SvnClient {
         Ok(path)
     }
 
-    fn resolve_target_path(wc_path: &str, rel_or_abs: &str) -> String {
+    fn absolute_path(wc_path: &str, rel_or_abs: &str) -> String {
         let p = Path::new(rel_or_abs);
         if p.is_absolute() || rel_or_abs.contains("://") {
             rel_or_abs.to_string()
@@ -133,6 +134,11 @@ impl SvnClient {
                 .to_string_lossy()
                 .to_string()
         }
+    }
+
+    /// Like [`absolute_path`](Self::absolute_path), escaped for use as an svn argument.
+    fn resolve_target_path(wc_path: &str, rel_or_abs: &str) -> String {
+        svn_target(&Self::absolute_path(wc_path, rel_or_abs))
     }
 
     fn to_output_result(stdout: String, stderr: String) -> CommandOutputResult {
@@ -179,7 +185,7 @@ impl SvnClient {
                 args.push(r.to_string());
             }
         }
-        args.push(target.to_string());
+        args.push(svn_target(target));
 
         let (xml, _) = self.runner.run_text(args, auth, None, task_id, false).await?;
         let mut entries = parse_info_xml(&xml)?;
@@ -266,7 +272,7 @@ impl SvnClient {
         if !include_unversioned {
             args.push("-q".to_string());
         }
-        args.push(wc_path.to_string());
+        args.push(escape_local_path(wc_path));
 
         let (xml, _) = self.runner.run_text(args, auth, None, task_id, false).await?;
         parse_status_xml(&xml, Path::new(wc_path))
@@ -310,7 +316,7 @@ impl SvnClient {
             }
         }
 
-        args.push(options.url.trim().to_string());
+        args.push(with_peg(&options.url));
         args.push(options.target_dir.trim().to_string());
 
         let (stdout, stderr) = self
@@ -350,7 +356,7 @@ impl SvnClient {
         }
 
         if paths.is_empty() {
-            args.push(wc_path.to_string());
+            args.push(escape_local_path(wc_path));
         } else {
             for p in paths {
                 args.push(Self::resolve_target_path(wc_path, p));
@@ -376,7 +382,7 @@ impl SvnClient {
     ) -> Result<CommandOutputResult, SvnError> {
         let includes_dir = paths
             .iter()
-            .any(|p| Path::new(&Self::resolve_target_path(wc_path, p)).is_dir());
+            .any(|p| Path::new(&Self::absolute_path(wc_path, p)).is_dir());
         let shallow_targets = if includes_dir {
             let changes = self.status(wc_path, false, false, false, None).await?;
             plan_shallow_commit(paths, &changes)
@@ -408,7 +414,7 @@ impl SvnClient {
         }
         let paths = shallow_targets.as_deref().unwrap_or(paths);
         if paths.is_empty() {
-            args.push(wc_path.to_string());
+            args.push(escape_local_path(wc_path));
         } else {
             for p in paths {
                 args.push(Self::resolve_target_path(wc_path, p));
@@ -438,7 +444,7 @@ impl SvnClient {
                 "revert".to_string(),
                 "--depth".to_string(),
                 "empty".to_string(),
-                wc_path.to_string(),
+                escape_local_path(wc_path),
             ];
             let (stdout, stderr) = self
                 .runner
@@ -456,7 +462,7 @@ impl SvnClient {
             args.push("-R".to_string());
         }
         if paths.is_empty() {
-            args.push(wc_path.to_string());
+            args.push(escape_local_path(wc_path));
         } else {
             for p in paths {
                 args.push(Self::resolve_target_path(wc_path, p));
@@ -527,7 +533,7 @@ impl SvnClient {
             "move".to_string(),
             "--parents".to_string(),
             Self::resolve_target_path(wc_path, src),
-            Self::resolve_target_path(wc_path, dst),
+            Self::absolute_path(wc_path, dst),
         ];
         let (stdout, stderr) = self
             .runner
@@ -566,8 +572,8 @@ impl SvnClient {
             args.push("UTF-8".to_string());
             msg_file = Some(mf);
         }
-        args.push(src.trim().to_string());
-        args.push(dst.trim().to_string());
+        args.push(svn_target(src.trim()));
+        args.push(new_url(dst));
 
         let res = self.runner.run_text(args, auth, None, None, true).await;
         if let Some(mf) = msg_file {
@@ -613,7 +619,7 @@ impl SvnClient {
             args.push(wc_path.to_string());
         } else {
             for p in paths {
-                args.push(Self::resolve_target_path(wc_path, p));
+                args.push(Self::absolute_path(wc_path, p));
             }
         }
 
@@ -646,7 +652,7 @@ impl SvnClient {
             args.push("-x".to_string());
             args.push(ext);
         }
-        args.push(target.to_string());
+        args.push(svn_target(target));
 
         let (stdout, _) = self.runner.run_text(args, auth, None, None, false).await?;
         Ok(parse_unified_diff(&stdout))
@@ -676,7 +682,7 @@ impl SvnClient {
                     "cat".to_string(),
                     "-r".to_string(),
                     "BASE".to_string(),
-                    full_path.to_string_lossy().to_string(),
+                    escape_local_path(&full_path.to_string_lossy()),
                 ],
                 auth,
                 Some(wc_path),
@@ -782,7 +788,7 @@ impl SvnClient {
         let cat_target = if target_for_cat.contains("://") && is_numeric_rev {
             format!("{}@{}", target_for_cat, normalized_rev)
         } else {
-            target_for_cat.to_string()
+            svn_target(target_for_cat)
         };
 
         let cat_args = vec![
@@ -1342,7 +1348,7 @@ impl SvnClient {
                     "diff".to_string(),
                     "-r".to_string(),
                     left_norm.clone(),
-                    target_trimmed.to_string(),
+                    svn_target(target_trimmed),
                 ];
                 let (stdout, _) = self
                     .runner
@@ -1394,7 +1400,7 @@ impl SvnClient {
                 "--xml".to_string(),
                 "-r".to_string(),
                 format!("{}:{}", left_norm, right_norm),
-                target_trimmed.to_string(),
+                svn_target(target_trimmed),
             ];
             let cwd = if target_is_url {
                 wc_path
@@ -1512,18 +1518,18 @@ impl SvnClient {
             if let Some(wc) = wc_path.filter(|w| !w.trim().is_empty()) {
                 Self::resolve_target_path(wc, rel_path)
             } else if !trimmed_target.is_empty() {
-                trimmed_target.to_string()
+                svn_target(trimmed_target)
             } else {
-                rel_path.to_string()
+                svn_target(rel_path)
             }
         } else if trimmed_target.contains("://") && is_numeric_rev {
             format!("{}@{}", trimmed_target, rev)
         } else if !trimmed_target.is_empty() {
-            trimmed_target.to_string()
+            svn_target(trimmed_target)
         } else if let Some(wc) = wc_path.filter(|w| !w.trim().is_empty()) {
             Self::resolve_target_path(wc, rel_path)
         } else {
-            rel_path.to_string()
+            svn_target(rel_path)
         };
 
         let out = self
@@ -1657,7 +1663,7 @@ impl SvnClient {
                 args.push(qt.to_string());
             }
         }
-        args.push(with_peg(target));
+        args.push(svn_target(target));
         (args, used_default_head_range)
     }
 
@@ -1764,7 +1770,7 @@ impl SvnClient {
                 args.push(rt.to_string());
             }
         }
-        args.push(target.to_string());
+        args.push(svn_target(target));
 
         let (stdout, _) = self.runner.run_text(args, auth, None, None, false).await?;
         Ok(stdout)
@@ -1788,7 +1794,7 @@ impl SvnClient {
                 blame_args.push(rt.to_string());
             }
         }
-        blame_args.push(target.to_string());
+        blame_args.push(svn_target(target));
 
         let (xml, _) = self
             .runner
@@ -1825,7 +1831,7 @@ impl SvnClient {
         if recursive {
             args.push("-R".to_string());
         }
-        args.push(target.to_string());
+        args.push(svn_target(target));
         let (xml, _) = self.runner.run_text(args, auth, None, None, false).await?;
         parse_proplist_xml(&xml)
     }
@@ -1840,7 +1846,7 @@ impl SvnClient {
             "propset".to_string(),
             name.trim().to_string(),
             value.to_string(),
-            target.to_string(),
+            svn_target(target),
         ];
         let (stdout, stderr) = self.runner.run_text(args, None, None, None, true).await?;
         Ok(Self::to_output_result(stdout, stderr))
@@ -1854,7 +1860,7 @@ impl SvnClient {
         let args = vec![
             "propdel".to_string(),
             name.trim().to_string(),
-            target.to_string(),
+            svn_target(target),
         ];
         let (stdout, stderr) = self.runner.run_text(args, None, None, None, true).await?;
         Ok(Self::to_output_result(stdout, stderr))
@@ -1871,7 +1877,7 @@ impl SvnClient {
                 vec![
                     "propget".to_string(),
                     "svn:ignore".to_string(),
-                    parent_dir.to_string(),
+                    svn_target(parent_dir),
                 ],
                 None,
                 None,
@@ -1989,7 +1995,7 @@ impl SvnClient {
         ];
         if paths.is_empty() {
             args.push("-R".to_string());
-            args.push(wc_path.to_string());
+            args.push(escape_local_path(wc_path));
         } else {
             for p in paths {
                 args.push(Self::resolve_target_path(wc_path, p));
@@ -2007,10 +2013,10 @@ impl SvnClient {
         wc_path: &str,
         rel_path: &str,
     ) -> Result<ConflictFileInspection, SvnError> {
-        let abs_str = Self::resolve_target_path(wc_path, rel_path);
+        let abs_str = Self::absolute_path(wc_path, rel_path);
         let abs_path = PathBuf::from(&abs_str);
         // Query `svn info --xml <target>` silently for conflict metadata & sidecar paths
-        let info_args = vec!["info".to_string(), "--xml".to_string(), abs_str.clone()];
+        let info_args = vec!["info".to_string(), "--xml".to_string(), escape_local_path(&abs_str)];
         let info_xml = self
             .runner
             .run_text(info_args, None, Some(wc_path), None, false)
@@ -2032,7 +2038,7 @@ impl SvnClient {
         mark_resolved: bool,
         auth: Option<&AuthOptions>,
     ) -> Result<CommandOutputResult, SvnError> {
-        let abs_str = Self::resolve_target_path(wc_path, rel_path);
+        let abs_str = Self::absolute_path(wc_path, rel_path);
         let abs_path = PathBuf::from(&abs_str);
         let canonical_wc = std::fs::canonicalize(wc_path).unwrap_or_else(|_| PathBuf::from(wc_path));
         if let Some(parent) = abs_path.parent() {
@@ -2080,7 +2086,7 @@ impl SvnClient {
         if ignore_ancestry {
             args.push("--ignore-ancestry".to_string());
         }
-        args.push(url.trim().to_string());
+        args.push(with_peg(url));
         args.push(wc_path.to_string());
 
         let (stdout, stderr) = self
@@ -2176,7 +2182,7 @@ impl SvnClient {
             "--xml".to_string(),
             "-v".to_string(),
             "-q".to_string(),
-            wc_path.to_string(),
+            escape_local_path(wc_path),
         ];
         let info = self.info(wc_path, None, auth).await?;
         let (xml, _) = self
@@ -2237,7 +2243,7 @@ impl SvnClient {
                 "--show-revs".to_string(),
                 which.to_string(),
                 with_peg(source_url),
-                wc_path.to_string(),
+                escape_local_path(wc_path),
             ];
             async move { self.runner.run_text(args, auth, None, None, false).await }
         };
@@ -2262,7 +2268,7 @@ impl SvnClient {
         if options.include_externals {
             args.push("--include-externals".to_string());
         }
-        args.push(options.wc_path.clone());
+        args.push(escape_local_path(&options.wc_path));
 
         let (stdout, stderr) = self
             .runner
@@ -2450,7 +2456,7 @@ impl SvnClient {
                     args.push(format!("--compatible-version={}", cv));
                 }
             }
-            args.push(wc_root.clone());
+            args.push(escape_local_path(&wc_root));
 
             let (stdout, stderr) = self
                 .runner
@@ -2548,7 +2554,7 @@ impl SvnClient {
                 "upgrade".to_string(),
                 format!("--compatible-version={}", target_cv),
                 "--store-pristine=no".to_string(),
-                wc_root.clone(),
+                escape_local_path(&wc_root),
             ];
             match self
                 .runner
@@ -2622,7 +2628,7 @@ impl SvnClient {
             let upgrade_args = vec![
                 "upgrade".to_string(),
                 format!("--compatible-version={}", target_cv),
-                wc_root.clone(),
+                escape_local_path(&wc_root),
             ];
             let (up_out, up_err) = self
                 .runner
@@ -2683,7 +2689,7 @@ impl SvnClient {
                     let ext_up_args = vec![
                         "upgrade".to_string(),
                         format!("--compatible-version={}", target_cv),
-                        root_str.clone(),
+                        escape_local_path(&root_str),
                     ];
                     let (ext_out, ext_err) = self
                         .runner
@@ -2723,7 +2729,7 @@ impl SvnClient {
                 "svn upgrade",
                 "Step 3/3: Running `svn update` to clean unmodified pristine caches (including externals)...",
             );
-            let update_args = vec!["update".to_string(), wc_root.clone()];
+            let update_args = vec!["update".to_string(), escape_local_path(&wc_root)];
             let (upd_out, upd_err) = self
                 .runner
                 .run_text(update_args, auth, Some(&wc_root), task_id.clone(), true)
@@ -2820,8 +2826,8 @@ impl SvnClient {
                 args.push(rt.to_string());
             }
         }
-        args.push(src.trim().to_string());
-        args.push(dst.trim().to_string());
+        args.push(svn_target(src.trim()));
+        args.push(escape_local_path(dst.trim()));
 
         let (stdout, stderr) = self.runner.run_text(args, auth, None, task_id, true).await?;
         Ok(Self::to_output_result(stdout, stderr))
@@ -2884,8 +2890,8 @@ impl SvnClient {
         if dry_run {
             args.push("--dry-run".to_string());
         }
-        args.push(patch_file.to_string());
-        args.push(wc_path.to_string());
+        args.push(escape_local_path(patch_file));
+        args.push(escape_local_path(wc_path));
 
         let (stdout, stderr) = self
             .runner
@@ -2910,7 +2916,7 @@ impl SvnClient {
         args.push(mf.to_string_lossy().to_string());
         args.push("--encoding".to_string());
         args.push("UTF-8".to_string());
-        args.push(url.trim().to_string());
+        args.push(new_url(url));
 
         let res = self.runner.run_text(args, auth, None, None, true).await;
         let _ = std::fs::remove_file(&mf);
@@ -2931,7 +2937,7 @@ impl SvnClient {
             mf.to_string_lossy().to_string(),
             "--encoding".to_string(),
             "UTF-8".to_string(),
-            url.trim().to_string(),
+            new_url(url),
         ];
         let res = self.runner.run_text(args, auth, None, None, true).await;
         let _ = std::fs::remove_file(&mf);
@@ -2954,7 +2960,7 @@ impl SvnClient {
             mf.to_string_lossy().to_string(),
             "--encoding".to_string(),
             "UTF-8".to_string(),
-            src_url.trim().to_string(),
+            new_url(src_url),
             dst_url.trim().to_string(),
         ];
         let res = self.runner.run_text(args, auth, None, None, true).await;

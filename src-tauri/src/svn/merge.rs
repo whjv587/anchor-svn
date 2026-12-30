@@ -145,11 +145,34 @@ pub fn with_peg(target: &str) -> String {
     }
 }
 
-fn escape_local_path(path: &str) -> String {
+/// Local paths never carry a revision, so any `@` in them (`icon@2x.png`) belongs to the name.
+///
+/// Not for arguments svn takes literally: the target of `svn move`, `checkout` and `import`, the
+/// working copy given to `switch` and `relocate`, and paths for `svn diff` without `-r`/`-c`.
+pub fn escape_local_path(path: &str) -> String {
     if path.contains('@') {
         format!("{}@", path)
     } else {
         path.to_string()
+    }
+}
+
+/// Makes a URL or local path safe to pass where svn accepts a peg revision.
+pub fn svn_target(target: &str) -> String {
+    if target.contains("://") {
+        with_peg(target)
+    } else {
+        escape_local_path(target)
+    }
+}
+
+/// A URL that is about to be created or deleted; `@12` at its end is part of the name.
+pub fn new_url(url: &str) -> String {
+    let t = url.trim();
+    if t.contains('@') && !t.ends_with('@') {
+        format!("{}@", t)
+    } else {
+        t.to_string()
     }
 }
 
