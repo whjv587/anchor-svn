@@ -27,6 +27,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from collections import deque
 from pathlib import Path
 
@@ -185,6 +186,72 @@ def copy_ca_bundle(dest_root: Path, extra_ca_candidates: list[Path] | None = Non
     shutil.copy2(ca_src.resolve(), ca_dst)
     ca_dst.chmod(0o644)
     print(f"==> Copied CA bundle from {ca_src.resolve()} -> {ca_dst}")
+
+
+def assert_iconv_and_non_ascii_paths(runtime_dest: Path, bin_dir: Path, lib_dir: Path) -> None:
+    """Fail the bundle if svn cannot convert non-ASCII paths.
+
+    Subversion asks APR to translate paths. APR can only do that when
+    libaprutil was built with iconv. A library without iconv makes
+    `svn diff` on a Chinese filename fail with E000022.
+    """
+    aprutil_libs = sorted(
+        p for p in lib_dir.glob("libaprutil*.dylib") if p.is_file() and not p.is_symlink()
+    )
+    if not aprutil_libs:
+        raise RuntimeError(f"Bundled libaprutil not found in {lib_dir}")
+
+    for lib in aprutil_libs:
+        deps = "\n".join(get_otool_deps(lib))
+        symbols = run(["nm", "-gU", str(lib)]).stdout
+        if "iconv" not in deps.lower() and "_iconv_open" not in symbols:
+            raise RuntimeError(
+                f"{lib.name} was built without iconv, so svn cannot convert non-ASCII paths"
+            )
+
+    svn = bin_dir / "svn"
+    svnadmin = bin_dir / "svnadmin"
+    env = os.environ.copy()
+    env["LC_ALL"] = "en_US.UTF-8"
+    env["LANG"] = "en_US.UTF-8"
+    env["LANGUAGE"] = "C"
+
+    with tempfile.TemporaryDirectory(prefix="anchorsvn-utf8-") as tmp:
+        root = Path(tmp)
+        repo = root / "repo"
+        wc = root / "wc"
+        def run_svn(args: list[str]) -> None:
+            result = subprocess.run(args, env=env, capture_output=True, text=True)
+            if result.returncode != 0:
+                raise RuntimeError(
+                    "Bundled svn failed during the Chinese filename check:\n"
+                    + " ".join(args)
+                    + "\n"
+                    + (result.stdout + result.stderr).strip()
+                )
+
+        run_svn([str(svnadmin), "create", str(repo)])
+        run_svn([str(svn), "checkout", repo.resolve().as_uri(), str(wc)])
+        target = wc / "说明.txt"
+        target.write_text("第一行\n", encoding="utf-8")
+        run_svn([str(svn), "add", str(target)])
+        run_svn([str(svn), "commit", "-m", "utf8", str(wc)])
+        target.write_text("第二行\n", encoding="utf-8")
+        diff = subprocess.run(
+            [str(svn), "diff", "-x", "-U 999999", str(target)],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        combined = f"{diff.stdout}\n{diff.stderr}"
+        if diff.returncode != 0 or "E000022" in combined or "unable to convert" in combined:
+            raise RuntimeError(
+                "Bundled svn failed to diff a Chinese filename:\n" + combined.strip()
+            )
+        if "第二行" not in diff.stdout:
+            raise RuntimeError("Bundled svn diff did not include the Chinese file change:\n" + combined.strip())
+
+    print(f"==> UTF-8 path check PASSED [{runtime_dest.name}]: Chinese filename diff works.")
 
 
 def bundle_single_runtime(
@@ -352,6 +419,7 @@ def bundle_single_runtime(
         f"{len(real_dylibs)} dylibs, {len(symlinks)} symlinks ({total_bytes / 1024 / 1024:.2f} MB)"
     )
     print(f"==> Verification PASSED [{expected_arch or 'single'}]: 0 external or unresolved @rpath refs.")
+    assert_iconv_and_non_ascii_paths(runtime_dest, bin_dir, lib_dir)
 
 
 def main() -> int:

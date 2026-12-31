@@ -78,6 +78,9 @@ jobs:
           curl -fsSL https://micro.mamba.pm/api/micromamba/osx-64/latest | tar -xj -C "$HOME/.micromamba" bin/micromamba
           "$HOME/.micromamba/bin/micromamba" create -y -p "$HOME/svn-x86_64" -c conda-forge "subversion>=1.15,<1.16" ca-certificates
           "$HOME/svn-x86_64/bin/svn" --version --verbose | head -n 6
+          # conda-forge's Intel libaprutil is built without iconv, which breaks Chinese paths.
+          chmod +x scripts/rebuild-apr-util-iconv.sh
+          ./scripts/rebuild-apr-util-iconv.sh "$HOME/svn-x86_64"
           echo "SVN_BIN=$HOME/svn-x86_64/bin/svn" >> "$GITHUB_ENV"
 
       - name: Install frontend dependencies
