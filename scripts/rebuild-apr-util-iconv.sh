@@ -73,6 +73,8 @@ for candidate in prefix_path.rglob("*"):
         continue
     updated = body.replace("x86_64-apple-darwin13.4.0-clang-cpp", "clang -E")
     updated = updated.replace("x86_64-apple-darwin13.4.0-clang", "clang")
+    # conda's libtool also calls prefixed ar, ranlib, and similar tools.
+    updated = updated.replace("x86_64-apple-darwin13.4.0-", "")
     if updated != body:
         candidate.write_text(updated)
         print(f"rewrote compiler name in {candidate}")
