@@ -284,12 +284,10 @@ fn forget_memory(scopes: &[String]) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
 fn secrets_path() -> Option<PathBuf> {
     current_store_dir().map(|dir| dir.join("saved-logins.json"))
 }
 
-#[cfg(not(target_os = "macos"))]
 fn read_disk_secrets() -> HashMap<String, DiskSecret> {
     let Some(path) = secrets_path() else {
         return HashMap::new();
@@ -300,7 +298,6 @@ fn read_disk_secrets() -> HashMap<String, DiskSecret> {
         .unwrap_or_default()
 }
 
-#[cfg(not(target_os = "macos"))]
 fn write_disk_secrets(secrets: &HashMap<String, DiskSecret>) {
     let Some(path) = secrets_path() else {
         return;
@@ -318,46 +315,6 @@ fn write_disk_secrets(secrets: &HashMap<String, DiskSecret>) {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn index_path() -> Option<PathBuf> {
-    current_store_dir().map(|dir| dir.join("saved-logins.json"))
-}
-
-#[cfg(target_os = "macos")]
-fn read_index() -> Vec<SavedLogin> {
-    let Some(path) = index_path() else {
-        return Vec::new();
-    };
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
-}
-
-#[cfg(target_os = "macos")]
-fn write_index(entries: &[SavedLogin]) {
-    let Some(path) = index_path() else {
-        return;
-    };
-    if let Ok(text) = serde_json::to_string_pretty(entries) {
-        let _ = std::fs::write(path, text);
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn remember_index(scopes: &[String], username: &str) {
-    let mut entries = read_index();
-    for scope in scopes {
-        entries.retain(|item| item.scope != *scope);
-        entries.push(SavedLogin {
-            scope: scope.clone(),
-            username: username.to_string(),
-            label: login_label(scope),
-        });
-    }
-    write_index(&entries);
-}
-
 pub async fn load_first_credential(scopes: &[String]) -> Option<(String, String, String)> {
     {
         let mem = memory().lock().unwrap_or_else(|e| e.into_inner());
@@ -368,59 +325,16 @@ pub async fn load_first_credential(scopes: &[String]) -> Option<(String, String,
         }
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(found) = load_macos_credential(scopes).await {
-            remember(&found.0, &found.1, &found.2);
-            remember_index(&[found.0.clone()], &found.1);
-            return Some(found);
-        }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let secrets = read_disk_secrets();
-        for scope in scopes {
-            if let Some(secret) = secrets.get(scope) {
-                if !secret.u.is_empty() && !secret.p.is_empty() {
-                    remember(scope, &secret.u, &secret.p);
-                    return Some((scope.clone(), secret.u.clone(), secret.p.clone()));
-                }
-            }
-        }
-    }
-
-    None
-}
-
-#[cfg(target_os = "macos")]
-async fn load_macos_credential(scopes: &[String]) -> Option<(String, String, String)> {
-    use std::process::Stdio;
-    use std::time::Duration;
-    use tokio::process::Command;
-
+    let secrets = read_disk_secrets();
     for scope in scopes {
-        let svc = service_name_for_scope(scope);
-        let output = tokio::time::timeout(
-            Duration::from_secs(5),
-            Command::new("/usr/bin/security")
-                .args(["find-generic-password", "-s", &svc, "-a", ACCOUNT_NAME, "-w"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output(),
-        )
-        .await;
-
-        if let Ok(Ok(out)) = output {
-            if out.status.success() {
-                let raw = String::from_utf8_lossy(&out.stdout);
-                if let Some((user, pass)) = decode_payload(&raw) {
-                    return Some((scope.clone(), user, pass));
-                }
+        if let Some(secret) = secrets.get(scope) {
+            if !secret.u.is_empty() && !secret.p.is_empty() {
+                remember(scope, &secret.u, &secret.p);
+                return Some((scope.clone(), secret.u.clone(), secret.p.clone()));
             }
         }
     }
+
     None
 }
 
@@ -433,133 +347,39 @@ pub async fn save_credentials(scopes: &[String], username: &str, password: &str)
         remember(scope, username, password);
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        save_macos_credentials(scopes, username, password).await;
-        remember_index(scopes, username);
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let mut secrets = read_disk_secrets();
-        for scope in scopes {
-            secrets.insert(
-                scope.clone(),
-                DiskSecret {
-                    u: username.to_string(),
-                    p: password.to_string(),
-                },
-            );
-        }
-        write_disk_secrets(&secrets);
-    }
-}
-
-#[cfg(target_os = "macos")]
-async fn save_macos_credentials(scopes: &[String], username: &str, password: &str) {
-    use std::process::Stdio;
-    use std::time::Duration;
-    use tokio::io::AsyncWriteExt;
-    use tokio::process::Command;
-
-    let payload = encode_payload(username, password);
-    let mut script = String::new();
+    let mut secrets = read_disk_secrets();
     for scope in scopes {
-        let svc = service_name_for_scope(scope);
-        if let Some(line) = build_security_add_stdin_line(&svc, scope, &payload) {
-            script.push_str(&line);
-        }
+        secrets.insert(
+            scope.clone(),
+            DiskSecret {
+                u: username.to_string(),
+                p: password.to_string(),
+            },
+        );
     }
-    if script.is_empty() {
-        return;
-    }
-
-    let Ok(mut child) = Command::new("/usr/bin/security")
-        .arg("-i")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return;
-    };
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(script.as_bytes()).await;
-        let _ = stdin.shutdown().await;
-    }
-
-    if tokio::time::timeout(Duration::from_secs(5), child.wait())
-        .await
-        .is_err()
-    {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-    }
+    write_disk_secrets(&secrets);
 }
 
 pub async fn delete_credentials(scopes: &[String]) {
     forget_memory(scopes);
-
-    #[cfg(target_os = "macos")]
-    {
-        delete_macos_credentials(scopes).await;
-        let mut entries = read_index();
-        entries.retain(|item| !scopes.iter().any(|scope| scope == &item.scope));
-        write_index(&entries);
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        let mut secrets = read_disk_secrets();
-        for scope in scopes {
-            secrets.remove(scope);
-        }
-        write_disk_secrets(&secrets);
-    }
-}
-
-#[cfg(target_os = "macos")]
-async fn delete_macos_credentials(scopes: &[String]) {
-    use std::process::Stdio;
-    use std::time::Duration;
-    use tokio::process::Command;
-
+    let mut secrets = read_disk_secrets();
     for scope in scopes {
-        let svc = service_name_for_scope(scope);
-        let _ = tokio::time::timeout(
-            Duration::from_secs(5),
-            Command::new("/usr/bin/security")
-                .args(["delete-generic-password", "-s", &svc, "-a", ACCOUNT_NAME])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .output(),
-        )
-        .await;
+        secrets.remove(scope);
     }
+    write_disk_secrets(&secrets);
 }
 
 pub fn list_saved_logins() -> Vec<SavedLogin> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut entries = read_index();
-        entries.sort_by(|a, b| a.label.cmp(&b.label));
-        entries
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let mut entries: Vec<SavedLogin> = read_disk_secrets()
-            .into_iter()
-            .map(|(scope, secret)| SavedLogin {
-                label: login_label(&scope),
-                username: secret.u,
-                scope,
-            })
-            .collect();
-        entries.sort_by(|a, b| a.label.cmp(&b.label));
-        entries
-    }
+    let mut entries: Vec<SavedLogin> = read_disk_secrets()
+        .into_iter()
+        .map(|(scope, secret)| SavedLogin {
+            label: login_label(&scope),
+            username: secret.u,
+            scope,
+        })
+        .collect();
+    entries.sort_by(|a, b| a.label.cmp(&b.label));
+    entries
 }
 
 pub async fn forget_saved_login(scope: &str) {

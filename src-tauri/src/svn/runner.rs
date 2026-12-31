@@ -151,7 +151,7 @@ impl SvnRunner {
 
         let target = candidates.into_iter().next()?;
         let mut cmd = Command::new(&self.binary_path);
-        cmd.args(["info", "--show-item", "url", "--non-interactive", target])
+        cmd.args(["info", "--show-item", "url", "--non-interactive", "--no-auth-cache", target])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -355,6 +355,11 @@ impl SvnRunner {
         let mut args = base_args.to_vec();
         if !args.iter().any(|a| a == "--non-interactive") {
             args.push("--non-interactive".to_string());
+        }
+        // The app keeps its own saved logins. Letting svn read the macOS keychain
+        // makes an unsigned build ask for the login password on every launch.
+        if !args.iter().any(|a| a == "--no-auth-cache") {
+            args.push("--no-auth-cache".to_string());
         }
 
         let (auth_args, stdin_password) = Self::build_auth_args(auth);
