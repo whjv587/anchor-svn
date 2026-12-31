@@ -44,8 +44,27 @@ tar -xjf "$WORKDIR/apr-util.tar.bz2" -C "$WORKDIR"
 SRC="$WORKDIR/apr-util-${APR_UTIL_VERSION}"
 cd "$SRC"
 
+# conda-forge's apr-1-config still names the compiler used to build the package.
+# That compiler is not installed on the GitHub runner, so configure must use clang.
+APR_CONFIG="$PREFIX/bin/apr-1-config"
+python3 - "$APR_CONFIG" "$PREFIX" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+prefix = sys.argv[2]
+text = path.read_text()
+text = re.sub(r'^prefix=".*"$', f'prefix="{prefix}"', text, count=1, flags=re.M)
+text = re.sub(r'^CC=".*"$', 'CC="clang"', text, count=1, flags=re.M)
+text = re.sub(r'^CPP=".*"$', 'CPP="clang -E"', text, count=1, flags=re.M)
+path.write_text(text)
+PY
+export CC=clang
+export CPP="clang -E"
+
 echo "==> Configuring apr-util with iconv against $PREFIX"
-./configure \
+if ! ./configure \
   --prefix="$PREFIX" \
   --with-apr="$PREFIX/bin/apr-1-config" \
   --with-expat="$SDK/usr" \
@@ -55,7 +74,14 @@ echo "==> Configuring apr-util with iconv against $PREFIX"
   --without-odbc \
   --without-berkeley-db \
   CPPFLAGS="-I${SDK}/usr/include -I${PREFIX}/include" \
-  LDFLAGS="-L${PREFIX}/lib"
+  LDFLAGS="-L${PREFIX}/lib"; then
+  echo "ERROR: apr-util configure failed" >&2
+  if [[ -f config.log ]]; then
+    echo "----- config.log -----" >&2
+    tail -n 80 config.log >&2
+  fi
+  exit 1
+fi
 
 echo "==> Building apr-util"
 make -j"$(sysctl -n hw.ncpu)"
