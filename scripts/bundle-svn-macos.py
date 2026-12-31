@@ -203,8 +203,10 @@ def assert_iconv_and_non_ascii_paths(runtime_dest: Path, bin_dir: Path, lib_dir:
 
     for lib in aprutil_libs:
         deps = "\n".join(get_otool_deps(lib))
-        symbols = run(["nm", "-gU", str(lib)]).stdout
-        if "iconv" not in deps.lower() and "_iconv_open" not in symbols:
+        # iconv_open is undefined in libaprutil because it comes from libiconv.
+        # nm -U would hide it. GNU libiconv names the symbol libiconv_open.
+        symbols = run(["nm", "-g", str(lib)]).stdout
+        if "iconv" not in deps.lower() and "iconv_open" not in symbols:
             raise RuntimeError(
                 f"{lib.name} was built without iconv, so svn cannot convert non-ASCII paths"
             )

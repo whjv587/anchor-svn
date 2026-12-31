@@ -95,8 +95,8 @@ if ! ./configure \
   --without-mysql \
   --without-odbc \
   --without-berkeley-db \
-  CPPFLAGS="-I${SDK}/usr/include -I${PREFIX}/include" \
-  LDFLAGS="-L${PREFIX}/lib"; then
+  CPPFLAGS="-I${SDK}/usr/include" \
+  LDFLAGS="-L/usr/lib -L${PREFIX}/lib"; then
   echo "ERROR: apr-util configure failed" >&2
   if [[ -f config.log ]]; then
     echo "----- config.log -----" >&2
@@ -121,8 +121,11 @@ if [[ -z "$BUILT" ]]; then
 fi
 
 echo "==> Checking that the rebuilt library can convert encodings"
-if ! nm -gU "$BUILT" | grep -q '_iconv_open'; then
+# iconv_open is imported from libiconv, so it is an undefined symbol.
+# macOS nm -U hides undefined symbols. GNU libiconv also names it libiconv_open.
+if ! nm -g "$BUILT" | grep -Eq '_?(lib)?iconv_open'; then
   echo "ERROR: rebuilt libaprutil has no iconv_open" >&2
+  nm -g "$BUILT" | grep -i iconv >&2 || true
   otool -L "$BUILT" >&2 || true
   exit 1
 fi
@@ -131,6 +134,7 @@ if ! otool -L "$BUILT" | grep -qi 'iconv'; then
   otool -L "$BUILT" >&2 || true
   exit 1
 fi
+nm -g "$BUILT" | grep -E '_?(lib)?iconv_open' || true
 otool -L "$BUILT"
 
 echo "==> Installing rebuilt libaprutil into $PREFIX/lib"
