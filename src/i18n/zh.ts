@@ -745,6 +745,7 @@ export const zh = {
       sslHint: "检测到以下证书验证问题：{failures}。确认信任此服务器并重试吗？",
       trustOnce: "信任证书并重试",
       retry: "验证并重试",
+      savePassword: "保存密码，下次自动使用",
     },
     patchExport: {
       createPatchTitle: "生成补丁文件",
@@ -787,6 +788,11 @@ export const zh = {
       defaultCompat: "默认检出兼容版本",
       externalEditor: "外部编辑器命令（如 code、zed、subl）",
       diffShowFullFile: "差异对比默认显示完整文件内容",
+      savedLogins: "已保存的登录",
+      savedLoginsHint: "更新、提交时会直接使用这里保存的账号，不必先失败再重试。",
+      savedLoginsEmpty: "还没有保存的登录。",
+      forgetLogin: "删除",
+      forgetAllLogins: "全部删除",
     },
   },
   activity: {

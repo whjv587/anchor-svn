@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use anchor_svn_lib::svn::client::SvnClient;
 use anchor_svn_lib::svn::discovery::discover_svn_binary;
 use anchor_svn_lib::error::SvnError;
-use anchor_svn_lib::svn::models::{CheckoutOptions, ShelfApplyResult};
+use anchor_svn_lib::svn::keychain;
+use anchor_svn_lib::svn::models::{AuthOptions, CheckoutOptions, ShelfApplyResult};
 use anchor_svn_lib::svn::runner::SvnRunner;
 use anchor_svn_lib::svn::shelf::SnapshotOptions;
 use tempfile::TempDir;
@@ -464,4 +465,116 @@ async fn repository_import_and_rename_refuse_existing_targets() {
     assert_eq!(f.client.list(&two, None, None).await.unwrap()[0].name, "sub");
     let clash = f.client.remote_move(&two, &f.trunk_url, "clash", None).await;
     assert!(matches!(clash, Err(SvnError::AlreadyExists { .. })));
+}
+
+#[tokio::test]
+async fn saved_login_is_reused_before_asking_again() {
+    let f = Fixture::new().await;
+    keychain::set_store_dir(f.tmp.path().join("login-store"));
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let repo = f.tmp.path().join("auth-repo");
+    let status = std::process::Command::new("svnadmin")
+        .args(["create", repo.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::write(
+        repo.join("conf/svnserve.conf"),
+        "[general]\nanon-access = none\nauth-access = write\npassword-db = passwd\nrealm = anchor-test\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("conf/passwd"), "[users]\nalice = secret\n").unwrap();
+
+    let pid_file = f.tmp.path().join("svnserve.pid");
+    let status = std::process::Command::new("svnserve")
+        .args([
+            "-d",
+            "--listen-host",
+            "127.0.0.1",
+            "--listen-port",
+            &port.to_string(),
+            "--pid-file",
+            pid_file.to_str().unwrap(),
+            "-r",
+            repo.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "svnserve failed to start");
+    struct KillOnDrop(PathBuf);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Ok(pid) = std::fs::read_to_string(&self.0) {
+                let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+            }
+        }
+    }
+    let _server = KillOnDrop(pid_file);
+
+    let url = format!("svn://127.0.0.1:{port}");
+    let wc = f.tmp.path().join("auth-wc");
+    let auth = AuthOptions {
+        username: Some("alice".into()),
+        password: Some("secret".into()),
+        ..AuthOptions::default()
+    };
+
+    let mut ready = false;
+    for _ in 0..30 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(ready, "svnserve did not start");
+
+    f.client
+        .checkout(
+            &CheckoutOptions {
+                url: url.clone(),
+                target_dir: s(&wc),
+                revision: None,
+                depth: None,
+                ignore_externals: false,
+                store_pristine: None,
+                compatible_version: None,
+                auth: Some(auth),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let saved = keychain::list_saved_logins();
+    assert!(
+        saved.iter().any(|item| item.username == "alice" && item.label.contains(&port.to_string())),
+        "{saved:?}"
+    );
+
+    // Drop Subversion's own cache so the next update can only succeed from the saved login.
+    if let Some(home) = std::env::var_os("HOME") {
+        let cache = PathBuf::from(home).join(".subversion/auth");
+        let parked = f.tmp.path().join("svn-auth-cache");
+        if cache.exists() {
+            std::fs::rename(&cache, &parked).unwrap();
+        }
+        let updated = f
+            .client
+            .update(&s(&wc), &[], None, None, false, None, None)
+            .await;
+        if parked.exists() {
+            let _ = std::fs::rename(&parked, &cache);
+        }
+        updated.expect("saved login should be attached before the update");
+    } else {
+        f.client
+            .update(&s(&wc), &[], None, None, false, None, None)
+            .await
+            .expect("saved login should be attached before the update");
+    }
 }

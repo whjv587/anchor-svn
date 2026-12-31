@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -225,8 +229,172 @@ pub fn build_security_add_stdin_line(service: &str, scope: &str, payload: &str) 
     Some(line)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedLogin {
+    pub scope: String,
+    pub username: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DiskSecret {
+    u: String,
+    p: String,
+}
+
+fn store_dir() -> &'static Mutex<Option<PathBuf>> {
+    static DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    DIR.get_or_init(|| Mutex::new(None))
+}
+
+fn memory() -> &'static Mutex<HashMap<String, (String, String)>> {
+    static MEM: OnceLock<Mutex<HashMap<String, (String, String)>>> = OnceLock::new();
+    MEM.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn set_store_dir(dir: PathBuf) {
+    let _ = std::fs::create_dir_all(&dir);
+    *store_dir().lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+}
+
+fn current_store_dir() -> Option<PathBuf> {
+    store_dir().lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn login_label(scope: &str) -> String {
+    scope
+        .strip_prefix("origin:")
+        .or_else(|| scope.strip_prefix("realm:"))
+        .unwrap_or(scope)
+        .to_string()
+}
+
+fn remember(scope: &str, username: &str, password: &str) {
+    memory()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(scope.to_string(), (username.to_string(), password.to_string()));
+}
+
+fn forget_memory(scopes: &[String]) {
+    let mut mem = memory().lock().unwrap_or_else(|e| e.into_inner());
+    for scope in scopes {
+        mem.remove(scope);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn secrets_path() -> Option<PathBuf> {
+    current_store_dir().map(|dir| dir.join("saved-logins.json"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_disk_secrets() -> HashMap<String, DiskSecret> {
+    let Some(path) = secrets_path() else {
+        return HashMap::new();
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn write_disk_secrets(secrets: &HashMap<String, DiskSecret>) {
+    let Some(path) = secrets_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(secrets) {
+        let _ = std::fs::write(&path, text);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
+fn index_path() -> Option<PathBuf> {
+    current_store_dir().map(|dir| dir.join("saved-logins.json"))
+}
+
+#[cfg(target_os = "macos")]
+fn read_index() -> Vec<SavedLogin> {
+    let Some(path) = index_path() else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn write_index(entries: &[SavedLogin]) {
+    let Some(path) = index_path() else {
+        return;
+    };
+    if let Ok(text) = serde_json::to_string_pretty(entries) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn remember_index(scopes: &[String], username: &str) {
+    let mut entries = read_index();
+    for scope in scopes {
+        entries.retain(|item| item.scope != *scope);
+        entries.push(SavedLogin {
+            scope: scope.clone(),
+            username: username.to_string(),
+            label: login_label(scope),
+        });
+    }
+    write_index(&entries);
+}
+
 pub async fn load_first_credential(scopes: &[String]) -> Option<(String, String, String)> {
+    {
+        let mem = memory().lock().unwrap_or_else(|e| e.into_inner());
+        for scope in scopes {
+            if let Some((user, pass)) = mem.get(scope) {
+                return Some((scope.clone(), user.clone(), pass.clone()));
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(found) = load_macos_credential(scopes).await {
+            remember(&found.0, &found.1, &found.2);
+            remember_index(&[found.0.clone()], &found.1);
+            return Some(found);
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let secrets = read_disk_secrets();
+        for scope in scopes {
+            if let Some(secret) = secrets.get(scope) {
+                if !secret.u.is_empty() && !secret.p.is_empty() {
+                    remember(scope, &secret.u, &secret.p);
+                    return Some((scope.clone(), secret.u.clone(), secret.p.clone()));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(target_os = "macos")]
+async fn load_macos_credential(scopes: &[String]) -> Option<(String, String, String)> {
     use std::process::Stdio;
     use std::time::Duration;
     use tokio::process::Command;
@@ -256,23 +424,45 @@ pub async fn load_first_credential(scopes: &[String]) -> Option<(String, String,
     None
 }
 
-#[cfg(not(target_os = "macos"))]
-pub async fn load_first_credential(_scopes: &[String]) -> Option<(String, String, String)> {
-    None
+pub async fn save_credentials(scopes: &[String], username: &str, password: &str) {
+    if scopes.is_empty() || username.trim().is_empty() || password.is_empty() {
+        return;
+    }
+    let username = username.trim();
+    for scope in scopes {
+        remember(scope, username, password);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        save_macos_credentials(scopes, username, password).await;
+        remember_index(scopes, username);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut secrets = read_disk_secrets();
+        for scope in scopes {
+            secrets.insert(
+                scope.clone(),
+                DiskSecret {
+                    u: username.to_string(),
+                    p: password.to_string(),
+                },
+            );
+        }
+        write_disk_secrets(&secrets);
+    }
 }
 
 #[cfg(target_os = "macos")]
-pub async fn save_credentials(scopes: &[String], username: &str, password: &str) {
+async fn save_macos_credentials(scopes: &[String], username: &str, password: &str) {
     use std::process::Stdio;
     use std::time::Duration;
     use tokio::io::AsyncWriteExt;
     use tokio::process::Command;
 
-    if scopes.is_empty() || username.trim().is_empty() || password.is_empty() {
-        return;
-    }
-
-    let payload = encode_payload(username.trim(), password);
+    let payload = encode_payload(username, password);
     let mut script = String::new();
     for scope in scopes {
         let svc = service_name_for_scope(scope);
@@ -308,11 +498,29 @@ pub async fn save_credentials(scopes: &[String], username: &str, password: &str)
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-pub async fn save_credentials(_scopes: &[String], _username: &str, _password: &str) {}
+pub async fn delete_credentials(scopes: &[String]) {
+    forget_memory(scopes);
+
+    #[cfg(target_os = "macos")]
+    {
+        delete_macos_credentials(scopes).await;
+        let mut entries = read_index();
+        entries.retain(|item| !scopes.iter().any(|scope| scope == &item.scope));
+        write_index(&entries);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut secrets = read_disk_secrets();
+        for scope in scopes {
+            secrets.remove(scope);
+        }
+        write_disk_secrets(&secrets);
+    }
+}
 
 #[cfg(target_os = "macos")]
-pub async fn delete_credentials(scopes: &[String]) {
+async fn delete_macos_credentials(scopes: &[String]) {
     use std::process::Stdio;
     use std::time::Duration;
     use tokio::process::Command;
@@ -332,8 +540,37 @@ pub async fn delete_credentials(scopes: &[String]) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-pub async fn delete_credentials(_scopes: &[String]) {}
+pub fn list_saved_logins() -> Vec<SavedLogin> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut entries = read_index();
+        entries.sort_by(|a, b| a.label.cmp(&b.label));
+        entries
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut entries: Vec<SavedLogin> = read_disk_secrets()
+            .into_iter()
+            .map(|(scope, secret)| SavedLogin {
+                label: login_label(&scope),
+                username: secret.u,
+                scope,
+            })
+            .collect();
+        entries.sort_by(|a, b| a.label.cmp(&b.label));
+        entries
+    }
+}
+
+pub async fn forget_saved_login(scope: &str) {
+    delete_credentials(&[scope.to_string()]).await;
+}
+
+pub async fn forget_all_saved_logins() {
+    let scopes: Vec<String> = list_saved_logins().into_iter().map(|item| item.scope).collect();
+    delete_credentials(&scopes).await;
+    memory().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
 
 #[cfg(test)]
 mod tests {

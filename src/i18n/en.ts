@@ -747,6 +747,7 @@ export const en: I18nDict = {
       sslHint: "Certificate verification failures: {failures}. Trust and retry?",
       trustOnce: "Trust & Retry",
       retry: "Authenticate & Retry",
+      savePassword: "Save the password and reuse it next time",
     },
     patchExport: {
       createPatchTitle: "Create Patch File",
@@ -789,6 +790,11 @@ export const en: I18nDict = {
       defaultCompat: "Default compatible version",
       externalEditor: "External editor command (e.g. code, zed, subl)",
       diffShowFullFile: "Show full file content in diff views by default",
+      savedLogins: "Saved logins",
+      savedLoginsHint: "Updates and commits reuse these accounts directly, without failing once and asking again.",
+      savedLoginsEmpty: "No saved logins yet.",
+      forgetLogin: "Remove",
+      forgetAllLogins: "Remove all",
     },
   },
   activity: {

@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { Ban, Trash2, X } from "lucide-react";
 import type { I18nDict } from "../i18n/zh";
 import type { ActivityEvent } from "../types/svn";
+import { formatClockTime } from "../lib/format";
 import { IndeterminateBar, Spinner } from "./LoadingUI";
 
 interface ActivityDrawerProps {
@@ -89,7 +90,7 @@ export function ActivityDrawer({
             if (ev.stream === "meta") cls = "act-meta";
             else if (ev.stream === "stderr") cls = "act-stderr";
             else if (ev.stream === "done") cls = ev.exitCode === 0 ? "act-done-ok" : "act-done-err";
-            const time = ev.timestamp.includes("T") ? ev.timestamp.split("T")[1].slice(0, 8) : ev.timestamp;
+            const time = formatClockTime(ev.timestamp);
             return (
               <div key={idx} className="act-line">
                 <span className="act-time">{time}</span>

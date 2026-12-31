@@ -1337,6 +1337,21 @@ pub fn open_in_external_editor(state: State<'_, AppState>, path: String) -> Resu
 /// - `"open_with"`: specified `app_path` (macOS `open -a` / executable) or native Windows Open With dialog
 /// - `"reveal"`: highlight file in Finder / Explorer
 #[tauri::command]
+pub fn list_saved_logins() -> Vec<crate::svn::keychain::SavedLogin> {
+    crate::svn::keychain::list_saved_logins()
+}
+
+#[tauri::command]
+pub async fn forget_saved_login(scope: String) {
+    crate::svn::keychain::forget_saved_login(&scope).await;
+}
+
+#[tauri::command]
+pub async fn forget_all_saved_logins() {
+    crate::svn::keychain::forget_all_saved_logins().await;
+}
+
+#[tauri::command]
 pub fn open_file_with_mode(
     state: State<'_, AppState>,
     path: String,

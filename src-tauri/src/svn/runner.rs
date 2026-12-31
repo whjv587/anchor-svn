@@ -217,6 +217,28 @@ impl SvnRunner {
             .map(|p| !p.is_empty())
             .unwrap_or(false);
 
+        // Saved logins are attached before the first call, the same way other SVN clients
+        // reuse a stored password instead of failing once and asking again.
+        let mut prepared = auth.cloned();
+        let mut used_saved_login = false;
+        if !has_explicit_password && !no_auth_cache {
+            let scopes = self
+                .resolve_credential_scopes(auth.and_then(|a| a.realm.as_deref()), "", &base_args, cwd)
+                .await;
+            if let Some((_scope, user, pass)) = keychain::load_first_credential(&scopes).await {
+                let mut next = prepared.unwrap_or_default();
+                next.username = Some(user);
+                next.password = Some(pass);
+                prepared = Some(next);
+                used_saved_login = true;
+            }
+        }
+        let auth = prepared.as_ref();
+        let has_explicit_password = auth
+            .and_then(|a| a.password.as_deref())
+            .map(|p| !p.is_empty())
+            .unwrap_or(false);
+
         match self
             .run_bytes_once(
                 &base_args,
@@ -229,9 +251,6 @@ impl SvnRunner {
             .await
         {
             Ok(output) => {
-                // Persist successfully used explicit credentials into the OS Keychain via
-                // Apple-signed `/usr/bin/security` on macOS so credentials survive ad-hoc
-                // app upgrades where the bundled `svn` Mach-O CDHash changes.
                 if !no_auth_cache {
                     if let Some(a) = auth {
                         let user = a.username.as_deref().map(str::trim).unwrap_or("");
@@ -264,16 +283,22 @@ impl SvnRunner {
                     })
                 });
 
-                // When native SVN credential lookup failed (e.g. macOS Keychain ACL mismatch
-                // after an overwrite-install upgrade) and the caller did not supply a password,
-                // transparently retry once using the upgrade-resilient Keychain entry.
+                if used_saved_login {
+                    keychain::delete_credentials(&scopes).await;
+                    return Err(SvnError::AuthRequired {
+                        realm: enriched_realm,
+                        message,
+                    });
+                }
+
+                // The repository address was not known until the server answered.
                 if !has_explicit_password && !no_auth_cache && !scopes.is_empty() {
                     if let Some((_matched_scope, kc_user, kc_pass)) =
                         keychain::load_first_credential(&scopes).await
                     {
                         let retry_auth = AuthOptions {
-                            username: Some(kc_user),
-                            password: Some(kc_pass),
+                            username: Some(kc_user.clone()),
+                            password: Some(kc_pass.clone()),
                             trust_server_cert_failures: auth
                                 .and_then(|a| a.trust_server_cert_failures.clone()),
                             no_auth_cache: false,
@@ -290,13 +315,14 @@ impl SvnRunner {
                             )
                             .await
                         {
-                            Ok(output) => return Ok(output),
+                            Ok(output) => {
+                                keychain::save_credentials(&scopes, &kc_user, &kc_pass).await;
+                                return Ok(output);
+                            }
                             Err(SvnError::AuthRequired {
                                 realm: retry_realm,
                                 message: retry_message,
                             }) => {
-                                // Stored password is no longer accepted by the server; evict it
-                                // so the user is prompted once for fresh credentials.
                                 keychain::delete_credentials(&scopes).await;
                                 return Err(SvnError::AuthRequired {
                                     realm: retry_realm.or(enriched_realm),

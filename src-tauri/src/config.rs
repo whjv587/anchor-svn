@@ -51,6 +51,10 @@ impl ConfigStore {
         &self.shelves_dir
     }
 
+    pub fn dir(&self) -> &Path {
+        self.config_path.parent().unwrap_or_else(|| Path::new("."))
+    }
+
     pub fn save(&self) -> Result<(), SvnError> {
         if let Some(parent) = self.config_path.parent() {
             std::fs::create_dir_all(parent)?;

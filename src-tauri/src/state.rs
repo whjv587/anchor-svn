@@ -18,6 +18,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config_store: ConfigStore) -> Self {
+        crate::svn::keychain::set_store_dir(config_store.dir().to_path_buf());
         Self {
             config: Mutex::new(config_store),
             active_tasks: Arc::new(Mutex::new(HashMap::new())),

@@ -27,6 +27,7 @@ export function AuthModal({
 }: AuthModalProps) {
   const [username, setUsername] = useState(initialUsername);
   const [password, setPassword] = useState("");
+  const [savePassword, setSavePassword] = useState(true);
   const passwordInputRef = useRef<HTMLInputElement>(null);
 
   const handleSubmit = () => {
@@ -35,7 +36,7 @@ export function AuthModal({
         trustServerCertFailures: sslFailures.length > 0 ? sslFailures.join(",") : "unknown-ca,cn-mismatch",
       });
     } else {
-      onRetry({ username: username.trim(), password });
+      onRetry({ username: username.trim(), password, noAuthCache: !savePassword });
     }
   };
 
@@ -99,6 +100,14 @@ export function AuthModal({
                   }}
                 />
               </div>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={savePassword}
+                  onChange={(e) => setSavePassword(e.target.checked)}
+                />
+                {dict.modals.auth.savePassword}
+              </label>
             </>
           )}
 

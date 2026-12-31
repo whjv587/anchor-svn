@@ -217,6 +217,9 @@ async function withAuthRetry<T>(
 export const api = {
   getPlatform: () => invoke<string>("get_platform"),
   getConfig: () => invoke<AppConfig>("get_config"),
+  listSavedLogins: () => invoke<import("../types/svn").SavedLogin[]>("list_saved_logins"),
+  forgetSavedLogin: (scope: string) => invoke<void>("forget_saved_login", { scope }),
+  forgetAllSavedLogins: () => invoke<void>("forget_all_saved_logins"),
   updateSettings: (settings: AppSettings) => invoke<AppConfig>("update_settings", { settings }),
   getSvnVersion: (customPath?: string | null) =>
     invoke<SvnVersionInfo>("get_svn_version", { customPath: customPath ?? null }),

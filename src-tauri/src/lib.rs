@@ -172,6 +172,9 @@ pub fn run() {
             commands::open_in_terminal,
             commands::open_in_external_editor,
             commands::open_file_with_mode,
+            commands::list_saved_logins,
+            commands::forget_saved_login,
+            commands::forget_all_saved_logins,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AnchorSVN");

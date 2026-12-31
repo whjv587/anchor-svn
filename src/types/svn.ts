@@ -14,6 +14,12 @@ export interface SvnVersionInfo {
   svnadminPath?: string | null;
 }
 
+export interface SavedLogin {
+  scope: string;
+  username: string;
+  label: string;
+}
+
 export interface AuthOptions {
   username?: string | null;
   password?: string | null;

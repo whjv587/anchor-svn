@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { AlertCircle, CheckCircle2, FolderOpen, RotateCcw, X } from "lucide-react";
 import type { I18nDict } from "../../i18n/zh";
-import type { AppSettings, SvnVersionInfo } from "../../types/svn";
+import type { AppSettings, SavedLogin, SvnVersionInfo } from "../../types/svn";
 import { api, formatErrorMessage } from "../../lib/tauri";
 import { Spinner } from "../LoadingUI";
 
@@ -25,6 +25,11 @@ export function SettingsModal({ dict, settings, svnVersion, onSave, onClose }: S
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [detected, setDetected] = useState<SvnVersionInfo[]>([]);
+  const [savedLogins, setSavedLogins] = useState<SavedLogin[]>([]);
+
+  useEffect(() => {
+    void api.listSavedLogins().then(setSavedLogins).catch(() => setSavedLogins([]));
+  }, []);
 
   const probe = async (mode: "bundled" | "custom", pathValue: string | null) => {
     setProbeError(null);
@@ -329,6 +334,42 @@ export function SettingsModal({ dict, settings, svnVersion, onSave, onClose }: S
                 </option>
               ))}
             </select>
+          </div>
+
+          <div className="form-field">
+            <label className="form-label">{dict.modals.settings.savedLogins}</label>
+            <div className="form-hint">{dict.modals.settings.savedLoginsHint}</div>
+            {savedLogins.length === 0 ? (
+              <div className="form-hint">{dict.modals.settings.savedLoginsEmpty}</div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {savedLogins.map((item) => (
+                  <div key={item.scope} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <span className="mono" style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {item.label} · {item.username}
+                    </span>
+                    <button
+                      className="btn sm"
+                      onClick={async () => {
+                        await api.forgetSavedLogin(item.scope);
+                        setSavedLogins(await api.listSavedLogins());
+                      }}
+                    >
+                      {dict.modals.settings.forgetLogin}
+                    </button>
+                  </div>
+                ))}
+                <button
+                  className="btn sm"
+                  onClick={async () => {
+                    await api.forgetAllSavedLogins();
+                    setSavedLogins([]);
+                  }}
+                >
+                  {dict.modals.settings.forgetAllLogins}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="form-field">

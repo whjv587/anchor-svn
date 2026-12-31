@@ -10,6 +10,17 @@ export function formatBytes(bytes: number): string {
   return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
 }
 
+/** Clock time in the device's own timezone. Activity timestamps arrive as UTC. */
+export function formatClockTime(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return iso.includes("T") ? iso.split("T")[1].slice(0, 8) : iso;
+  }
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 export function formatShortDate(iso?: string | null): string {
   if (!iso) return "";
   const d = new Date(iso);
