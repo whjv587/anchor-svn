@@ -235,10 +235,12 @@ def assert_iconv_and_non_ascii_paths(runtime_dest: Path, bin_dir: Path, lib_dir:
         target = wc / "说明.txt"
         target.write_text("第一行\n", encoding="utf-8")
         run_svn([str(svn), "add", str(target)])
+        # svn may mark a newly added UTF-8 file as binary; force a text diff.
+        run_svn([str(svn), "propset", "svn:mime-type", "text/plain", str(target)])
         run_svn([str(svn), "commit", "-m", "utf8", str(wc)])
         target.write_text("第二行\n", encoding="utf-8")
         diff = subprocess.run(
-            [str(svn), "diff", "-x", "-U 999999", str(target)],
+            [str(svn), "diff", "--force", "-x", "-U 999999", str(target)],
             env=env,
             capture_output=True,
             text=True,

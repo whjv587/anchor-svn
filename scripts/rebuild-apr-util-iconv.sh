@@ -59,12 +59,32 @@ text = re.sub(r'^prefix=".*"$', f'prefix="{prefix}"', text, count=1, flags=re.M)
 text = re.sub(r'^CC=".*"$', 'CC="clang"', text, count=1, flags=re.M)
 text = re.sub(r'^CPP=".*"$', 'CPP="clang -E"', text, count=1, flags=re.M)
 path.write_text(text)
+
+# apr-util's make uses the libtool and compiler flags recorded when conda built APR.
+prefix_path = Path(prefix)
+for candidate in prefix_path.rglob("*"):
+    if not candidate.is_file() or candidate.is_symlink():
+        continue
+    if candidate.stat().st_size > 2_000_000:
+        continue
+    try:
+        body = candidate.read_text()
+    except (UnicodeDecodeError, OSError):
+        continue
+    updated = body.replace("x86_64-apple-darwin13.4.0-clang-cpp", "clang -E")
+    updated = updated.replace("x86_64-apple-darwin13.4.0-clang", "clang")
+    if updated != body:
+        candidate.write_text(updated)
+        print(f"rewrote compiler name in {candidate}")
 PY
 export CC=clang
 export CPP="clang -E"
+echo "==> APR compiler: $("$PREFIX/bin/apr-1-config" --cc)"
 
 echo "==> Configuring apr-util with iconv against $PREFIX"
 if ! ./configure \
+  CC=clang \
+  CPP="clang -E" \
   --prefix="$PREFIX" \
   --with-apr="$PREFIX/bin/apr-1-config" \
   --with-expat="$SDK/usr" \
@@ -84,7 +104,7 @@ if ! ./configure \
 fi
 
 echo "==> Building apr-util"
-make -j"$(sysctl -n hw.ncpu)"
+make -j"$(sysctl -n hw.ncpu)" CC=clang
 
 BUILT=""
 for candidate in .libs/libaprutil-1.0.dylib .libs/libaprutil-1.dylib; do
