@@ -206,11 +206,12 @@ export default function App() {
     }>
   >([]);
   const [latestActivityLine, setLatestActivityLine] = useState<string | null>(null);
-  const [activityOpen, setActivityOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(() => localStorage.getItem("anchor.activityOpen") === "1");
   const [activityHeight, setActivityHeight] = useState(210);
   const [activityEvents, setActivityEvents] = useState<ActivityEvent[]>([]);
   const [activeTasks, setActiveTasks] = useState<Set<string>>(new Set());
   const [sidebarWidth, setSidebarWidth] = useState(248);
+  const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem("anchor.sidebarOpen") !== "0");
 
   const [modal, setModal] = useState<ModalState>(null);
   /** Suggested commit message for a merge that is not committed yet, by working copy */
@@ -1045,6 +1046,9 @@ export default function App() {
       } else if (k === "j") {
         e.preventDefault();
         setActivityOpen((v) => !v);
+      } else if (k === "s" && (platform === "macos" ? e.ctrlKey : e.shiftKey)) {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
       } else if (k === ",") {
         e.preventDefault();
         setModal({ type: "settings" });
@@ -1056,7 +1060,15 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeWcPath, activityElevated, authModal, busy, contextMenu, dialogModal, includeAllFiles, modal, refreshWc]);
+  }, [activeWcPath, activityElevated, authModal, busy, contextMenu, dialogModal, includeAllFiles, modal, platform, refreshWc]);
+
+  useEffect(() => {
+    localStorage.setItem("anchor.sidebarOpen", sidebarOpen ? "1" : "0");
+  }, [sidebarOpen]);
+
+  useEffect(() => {
+    localStorage.setItem("anchor.activityOpen", activityOpen ? "1" : "0");
+  }, [activityOpen]);
 
   const handleOpenExistingWc = async () => {
     const selected = await open({ directory: true, multiple: false });
@@ -3190,6 +3202,7 @@ export default function App() {
         activeOpKind={titlebarOpKind}
         activeOpLabel={titlebarOpLabel}
         activityOpen={activityOpen}
+        sidebarOpen={sidebarOpen}
         lang={lang}
         theme={theme}
         onRefresh={() => activeWcPath && void refreshWc(activeWcPath, false, includeAllFiles)}
@@ -3213,12 +3226,14 @@ export default function App() {
         }}
         onCleanup={() => setModal({ type: "cleanup", tab: "cleanup" })}
         onToggleActivity={() => setActivityOpen((v) => !v)}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onToggleLang={toggleLang}
         onCycleTheme={cycleTheme}
         onOpenSettings={() => setModal({ type: "settings" })}
       />
 
       <div className="workspace-body">
+        {sidebarOpen && (
         <Sidebar
           dict={dict}
           width={sidebarWidth}
@@ -3252,8 +3267,9 @@ export default function App() {
           onWcContextMenu={openWcContextMenu}
           onRepoContextMenu={openRepoContextMenu}
         />
+        )}
 
-        <div className="splitter-v" onMouseDown={startSidebarDrag} />
+        {sidebarOpen && <div className="splitter-v" onMouseDown={startSidebarDrag} />}
 
         <main className="main-panel">
           {!activeWcPath && !activeRepoUrl ? (

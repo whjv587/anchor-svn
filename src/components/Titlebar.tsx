@@ -1,5 +1,4 @@
 import {
-  Activity,
   Anchor,
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -7,6 +6,8 @@ import {
   GitCompare,
   GitMerge,
   Globe,
+  PanelBottom,
+  PanelLeft,
   Moon,
   RefreshCw,
   Repeat,
@@ -37,6 +38,7 @@ interface TitlebarProps {
   activeOpKind?: string | null;
   activeOpLabel?: string | null;
   activityOpen: boolean;
+  sidebarOpen: boolean;
   lang: "zh" | "en";
   theme: "system" | "light" | "dark";
   onRefresh: () => void;
@@ -49,6 +51,7 @@ interface TitlebarProps {
   onCompareRevs: () => void;
   onCleanup: () => void;
   onToggleActivity: () => void;
+  onToggleSidebar: () => void;
   onToggleLang: () => void;
   onCycleTheme: () => void;
   onOpenSettings: () => void;
@@ -70,6 +73,7 @@ export function Titlebar({
   activeOpKind,
   activeOpLabel,
   activityOpen,
+  sidebarOpen,
   lang,
   theme,
   onRefresh,
@@ -82,6 +86,7 @@ export function Titlebar({
   onCompareRevs,
   onCleanup,
   onToggleActivity,
+  onToggleSidebar,
   onToggleLang,
   onCycleTheme,
   onOpenSettings,
@@ -103,7 +108,16 @@ export function Titlebar({
   const isActive = busy || runningCount > 0 || Boolean(activeOpLabel);
 
   return (
-    <header className={`titlebar ${isMac ? "" : "non-mac"}`} data-tauri-drag-region>
+    <header className={`titlebar ${isMac ? "" : "non-mac"}`}>
+      <button
+        type="button"
+        className={`tb-btn icon-only ${sidebarOpen ? "active" : ""}`}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={onToggleSidebar}
+        title={`${sidebarOpen ? dict.toolbar.hideSidebar : dict.toolbar.showSidebar} (${isMac ? "⌘⌃S" : "Ctrl+Shift+S"})`}
+      >
+        <PanelLeft size={15} />
+      </button>
       <div className="titlebar-left" data-tauri-drag-region>
         {!hasWc ? (
           <div className="titlebar-brand" data-tauri-drag-region>
@@ -206,9 +220,9 @@ export function Titlebar({
         <button
           className={`tb-btn icon-only tb-activity-btn ${activityOpen ? "active" : ""}`}
           onClick={onToggleActivity}
-          title={`${dict.toolbar.activity} (⌘J)`}
+          title={`${activityOpen ? dict.toolbar.hideActivity : dict.toolbar.showActivity} (${isMac ? "⌘J" : "Ctrl+J"})`}
         >
-          {runningCount > 0 ? <Spinner size={15} /> : <Activity size={15} />}
+          {runningCount > 0 ? <Spinner size={15} /> : <PanelBottom size={15} />}
           {isActive && <span className="tb-activity-dot" />}
         </button>
 
